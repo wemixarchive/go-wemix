@@ -83,13 +83,27 @@ func (s sortGasAndReward) Less(i, j int) bool {
 // processBlock takes a blockFees structure with the blockNumber, the header and optionally
 // the block field filled in, retrieves the block from the backend if not present yet and
 // fills in the rest of the fields.
-func (oracle *Oracle) processBlock(bf *blockFees, percentiles []float64) {
+func (oracle *Oracle) processBlock(ctx context.Context, bf *blockFees, percentiles []float64) {
 	chainconfig := oracle.backend.ChainConfig()
 	if bf.results.baseFee = bf.header.BaseFee; bf.results.baseFee == nil {
 		bf.results.baseFee = new(big.Int)
 	}
 	if chainconfig.IsLondon(big.NewInt(int64(bf.blockNumber + 1))) {
-		bf.results.nextBaseFee = misc.CalcBaseFee(chainconfig, bf.header)
+		// The next block's base fee is already recorded in that block's header,
+		// and consensus checks header.BaseFee == CalcBaseFee(parent), so for a
+		// historical block read it directly instead of recomputing. On Wemix
+		// CalcBaseFee reads governance parameters, so recomputing it once per
+		// block turns a wide fee-history range into thousands of governance
+		// reads (resource-exhaustion DoS). Only the newest block, whose next
+		// header does not exist yet, still needs the projection. The next header
+		// is used only if it is this block's child, so a reorg between the two
+		// lookups cannot pair this block with a base fee from another fork.
+		next, err := oracle.backend.HeaderByNumber(ctx, rpc.BlockNumber(bf.blockNumber+1))
+		if err == nil && next != nil && next.BaseFee != nil && next.ParentHash == bf.header.Hash() {
+			bf.results.nextBaseFee = new(big.Int).Set(next.BaseFee)
+		} else {
+			bf.results.nextBaseFee = misc.CalcBaseFee(chainconfig, bf.header)
+		}
 	} else {
 		bf.results.nextBaseFee = new(big.Int)
 	}
@@ -243,7 +257,7 @@ func (oracle *Oracle) FeeHistory(ctx context.Context, blocks int, unresolvedLast
 				if pendingBlock != nil && blockNumber >= pendingBlock.NumberU64() {
 					fees.block, fees.receipts = pendingBlock, pendingReceipts
 					fees.header = fees.block.Header()
-					oracle.processBlock(fees, rewardPercentiles)
+					oracle.processBlock(ctx, fees, rewardPercentiles)
 					results <- fees
 				} else {
 					cacheKey := struct {
@@ -265,7 +279,7 @@ func (oracle *Oracle) FeeHistory(ctx context.Context, blocks int, unresolvedLast
 							fees.header, fees.err = oracle.backend.HeaderByNumber(ctx, rpc.BlockNumber(blockNumber))
 						}
 						if fees.header != nil && fees.err == nil {
-							oracle.processBlock(fees, rewardPercentiles)
+							oracle.processBlock(ctx, fees, rewardPercentiles)
 							if fees.err == nil {
 								oracle.historyCache.Add(cacheKey, fees.results)
 							}
