@@ -1,557 +1,443 @@
 ## Go Wemix
 
-Golang implementation of the Wemix project.
+Golang implementation of the Wemix project. It is a fork of [go-ethereum](https://github.com/ethereum/go-ethereum), and its client binary is named `gwemix`.
+
+- Proof-of-Authority block production by governance member nodes, coordinated through an embedded etcd cluster
+- Operates through on-chain governance contracts, which decide the block producers, the reward distribution and the block parameters (block interval, gas limit, base fee)
+
+| Item | Mainnet | Testnet |
+|------|---------|---------|
+| Flag | (default) | `--wemix-testnet` |
+| Chain ID | 1111 | 1112 |
+
+| Default | Value |
+|---------|-------|
+| HTTP RPC port | 8588 |
+| P2P port | 8589 |
+| WS RPC port | 8598 |
+| Data directory | `~/.wemix` on Linux, `~/Library/Ethereum` on macOS, `Ethereum` under `AppData` on Windows |
+
+## Releases
+
+Release tags have the form `w<version>`, e.g. `w0.10.15`. `gwemix version` prints the version of a build.
+
+Pushing such a tag builds two Linux amd64 tarballs, one with RocksDB and one with LevelDB, and attaches them to a draft release.
 
 ## Building
 
-`geth` has been renamed to `gwemix`. Building it is the same as go-ethereum.
+Building `gwemix` requires both a Go (version 1.19 or later) and a C compiler. Once the dependencies are installed, run
 
-    make gwemix
+```shell
+make gwemix
+```
 
-For the convenience of installation, other targets have been added to the default target.
+or, to also build `logrot` and pack the result into `build/gwemix.tar.gz`,
 
-    make
+```shell
+make
+```
 
-will build `logrot` (log rotator) and `gwemix.tar.gz` in `build` directory, in addtion. `gwemix.tar.gz` has the following files.
+The tarball contains the `bin` and `conf` directories of `build`.
 
-    bin/gwemix
-    bin/gwemix.sh
-    bin/solc.sh
-    bin/logrot
-    conf/WemixGovernance.js
-    conf/genesis-template.json
-    conf/config.json.example
-    
-### Build For Ubuntu with a Docker Image
+```
+bin/gwemix
+bin/gwemix.sh
+bin/logrot
+conf/genesis-template.json
+conf/config.json.example
+```
 
-As we use `rocksdb` `C` implementation for better performance, library dependency becomes an issue. To mitigate that, we use a docker image to build our official image.
+Other useful targets.
 
-    make wemix-linux
+```shell
+make all     # build every command in cmd/
+make test    # run the tests
+make lint    # run the linters
+make clean   # empty build/bin, remove build/conf, build/_workspace/pkg and the Go build cache, and clean rocksdb if checked out
+```
 
-will build gwemix for ubuntu.
+### Build with LevelDB instead of RocksDB
 
-### Build with LevelDB instead of Rocksdb
+On Linux, `gwemix` uses the `RocksDB` C++ library for better performance. The `rocksdb` git submodule is fetched and built by `make` automatically.
 
-To avoid library dependency issue, one can forgo `rocksdb` with
+To avoid the library dependency, one can forgo `rocksdb` with
 
-    make USE_ROCKSDB=NO
+```shell
+make USE_ROCKSDB=NO
+```
 
-This is default behavior in non-linux environment, e.g. in MacOS X.
+This is the default behavior in non-Linux environments, e.g. in macOS. A binary built without RocksDB always uses LevelDB. In a binary built with it, `--userocksdb` selects LevelDB (`0`) or RocksDB (`1`, the default) for a new database; the type of an existing database is detected automatically.
 
-## Join the Wemix Mainnet or Testnet
+### Executables
 
-One can use the following command lines to join the Wemix networks. Note that the default HTTP port for `gwemix` is 8588, p2p port 8589 and WS port 8598. As with `geth`, if `--datadir` is missing, ~/.wemix is the data directory.
+| Command | Description |
+|---------|-------------|
+| **`gwemix`** | The Wemix client. It is the entry point into the Wemix network, and it also provides the `gwemix wemix ...` helper commands. `gwemix --help` lists the command line options; the Wemix specific ones are in the `WEMIX` group. |
+| `logrot` | Log rotator used by `gwemix.sh`. |
+| `bootnode` | Stripped down client that only takes part in the node discovery protocol. |
+| `clef` | Stand-alone signing tool. |
+| `devp2p` | Utilities to interact with nodes on the networking layer, without running a full blockchain. |
+| `abigen` | Source code generator to convert contract definitions into type-safe Go packages. |
+| `evm` | Developer utility version of the EVM that runs bytecode snippets within a configurable environment. |
+| `rlpdump` | Developer utility to convert binary RLP dumps to a hierarchical representation. |
+
+### Repository layout
+
+Besides the go-ethereum packages, the Wemix specific code is in the following places.
+
+| Path | Description |
+|------|-------------|
+| `wemix/` | Wemix admin service: governance data, miner selection, block rewards, mining token, embedded etcd. Sub-packages: `miner` (hooks into the consensus engine and the block builder), `api` (types behind the admin RPCs), `bind` (Go bindings of the governance contracts) |
+| `wemix/governance-contract` | Governance contracts (Solidity) and their tests |
+| `wemix/scripts` | `gwemix.sh`, `config.json.example`, `genesis-template.json` |
+| `consensus/ethash` | Block header verification, including the signature check of the block producer |
+| `params/wemix_config.go`, `params/config.go` | Built-in bootnodes, chain configs and hard fork blocks |
+
+## Running a Node
+
+Going through all the possible command line flags is out of scope here (please run `gwemix --help`), but the following gets a node up and running on the Wemix networks. Peers are found through the built-in bootnodes.
 
 ### Wemix Mainnet
 
-    gwemix --syncmode full --datadir {data_folder} --http --http.addr 0.0.0.0
-    
+```shell
+gwemix --syncmode full --datadir {data_folder} --http --http.addr 0.0.0.0
+```
+
 ### Wemix Testnet
 
-    gwemix --wemix-testnet --syncmode full --datadir {data_folder} --http --http.addr 0.0.0.0
+```shell
+gwemix --wemix-testnet --syncmode full --datadir {data_folder} --http --http.addr 0.0.0.0
+```
+
+### Configuration file
+
+As an alternative to passing the numerous flags, a TOML configuration file can be given.
+
+```shell
+gwemix --config /path/to/config.toml
+```
+
+To get an idea of how the file should look, `dumpconfig` prints the configuration values in use.
+
+```shell
+gwemix dumpconfig
+```
+
+### JSON-RPC and IPC
+
+`gwemix` serves the go-ethereum JSON-RPC APIs over HTTP, WebSocket and IPC, plus the Wemix specific `admin` calls. The options are
+
+- `--http` Enable the HTTP-RPC server
+- `--http.addr` HTTP-RPC server listening interface (default: `localhost`)
+- `--http.port` HTTP-RPC server listening port (default: `8588`)
+- `--http.api` APIs offered over the HTTP-RPC interface
+- `--http.corsdomain` Comma separated list of domains from which to accept cross origin requests (browser enforced)
+- `--http.vhosts` Comma separated list of virtual hostnames from which to accept requests (server enforced, default: `localhost`)
+- `--ws` Enable the WS-RPC server
+- `--ws.addr` WS-RPC server listening interface (default: `localhost`)
+- `--ws.port` WS-RPC server listening port (default: `8598`)
+- `--ws.api` APIs offered over the WS-RPC interface
+- `--ws.origins` Origins from which to accept websockets requests
+- `--ipcpath` Filename for IPC socket / pipe within the datadir (default: `gwemix.ipc`)
+- `--ipcdisable` Disable the IPC-RPC server
+
+Note that `--http.addr 0.0.0.0` in the commands above makes the RPC server listen on all network interfaces. Please understand the security implications of opening up an HTTP or WS based transport before doing so.
+
+To attach a console to a running node over IPC:
+
+```shell
+gwemix attach <data-dir>/gwemix.ipc
+```
+
+## How It Works
+
+### Block production
+
+- Block producers are the nodes registered in the governance contracts. Block headers carry the producer's node id and signature (`minerNodeId`, `minerNodeSig`), and a block that is not signed by a registered node is rejected. A header without a node id is verified through its coinbase.
+- From Pangyo on, a node cannot produce a block again within the last `member count / 2` blocks. The rule is not enforced when there are 2 or fewer members.
+- The right to build the next block is a mining token kept in the embedded etcd cluster, with a time to live of 10 seconds.
+- Before the governance contracts exist, only the node designated as `bootnode` in `config.json` generates blocks.
+- `--consensusmethod` must be `2` (PoA), which is also the default. A node started with any other value exits.
+
+### Governance contracts
+
+The contracts are in `wemix/governance-contract/contracts`, and their Go bindings are in `wemix/bind`.
+
+| Contract | Role |
+|----------|------|
+| `Registry` | Maps contract names to addresses and holds permissions. The other contracts and `gwemix` look up the governance contracts through it. |
+| `Gov` / `GovImp` | Proxy and implementation of the governance. Members create proposals (add / remove / change member, change governance contract, change environment) and vote on them. |
+| `EnvStorage`, `BallotStorage` | Environment parameters (block creation time, gas limit and base fee, reward amount and distribution, max idle block interval, staking min / max, ballot duration) and ballot data. |
+| `Staking` / `StakingImp` | Deposit, withdraw, lock and unlock of staked amounts. |
+| `NCPExit` / `NCPExitImp` | Exit amounts of node contribution partners: `depositExitAmount` (governance staking contract only), `withdrawForUser` (NCP staking contract only), `withdrawForAdministrator` (administrator only). |
+
+### Block rewards and fees
+
+Once Brioche is active, the block reward comes from the `brioche` section of the chain config instead of the governance `rewardAmount`.
+
+| Key | Mainnet and testnet value | Meaning |
+|-----|---------------------------|---------|
+| `blockReward` | 1e18 wei | Reward before halving |
+| `firstHalvingBlock` | the Brioche block | First block the reward is halved at |
+| `halvingPeriod` | 63,115,200 | Blocks between halvings |
+| `halvingRate` | 50 | Percent of the reward kept at each halving |
+| `halvingTimes` | 16 | Number of halvings |
+| `finishRewardBlock` | 2,467,714,000 (mainnet), 2,473,258,000 (testnet) | Block the reward becomes 0 at |
+
+The reward is split by the governance `rewardDistributionMethod`, four basis-point values that add up to 10000: block producers, staker, ecosystem and maintenance. The producers share their part equally, or in proportion to their stakes when the stakes differ. The priority fee (tip) of each transaction goes to the governance `feecollector` account, or to the maintenance account when there is none. The base fee is burned.
+
+## Hard Forks
+
+Wemix hard forks are activated by block number. A private network enables a fork by setting its block in the genesis `config`, e.g. `"croissantBlock": 1000000`. An absent key means the fork never activates.
+
+| Fork | Genesis key | Mainnet | Testnet | Changes |
+|------|-------------|---------|---------|---------|
+| Pangyo | `pangyoBlock` | 0 | 10,000,000 | Enforces the miner limit when verifying block signatures |
+| Applepie | `applepieBlock` | 20,476,911 | 26,240,268 | Fee delegation transactions ([docs](docs/FEEDELEGATION.md)) |
+| Brioche | `briocheBlock` | 53,525,500 | 59,414,700 | Block reward halving |
+| Croissant | `croissantBlock` | 134,004,000 | 138,903,600 | EIP-3855, EIP-3860 and EIP-3651 from Ethereum's Shanghai ([docs](docs/CROISSANT.md)) |
+| Dalgona | `dalgonaBlock` | not scheduled | not scheduled | Switch to WBFT consensus: go-wemix stops, go-wbft takes over |
+
+`gwemix` rejects headers at and after the Dalgona block. Since `wemix/scripts/genesis-template.json` sets `"dalgonaBlock": 100`, a private network created from the template has to change or remove that key to run past block 99.
+
+## Helper Commands
+
+`gwemix wemix` provides the commands used to set up a network.
+
+| Command | Description |
+|---------|-------------|
+| `new-account --out <file>` | Create a new account and save it in the file (`--password <file>` to give the password) |
+| `new-nodekey --out <file>` | Create a new node key and save it in the file |
+| `nodeid <nodekey-file>` | Print the node id of a node key |
+| `genesis [--data <file> --genesis <file> --out <file>]` | Generate a genesis file from a template and `config.json` data |
+| `admin-contract [--data <file> --admin <file> --out <file>]` | Generate an admin contract file from a template |
+| `deploy-contract --url <url> [--password --gas --gasprice] <account-file> <contract-name> <contract-file>` | Deploy a contract from a `.js` or `.json` file |
+| `deploy-governance --url <url> [--password --gas --gasprice] <config.js> <account-file>` | Deploy the governance contracts |
+| `download-genesis --url <url> [--out <file>]` | Download a genesis file from a peer |
 
 ## Setting Up a New Network
 
-One can use `gwemix.sh` script to make setup process a little easier. `gwemix.sh` assumes wemix data directory to be `/opt/<node-name>`
+One can use the `gwemix.sh` script to make the setup process a little easier. `gwemix.sh` assumes the wemix data directory to be `/opt/<node-name>`. Set the `WEMIX_DIR` environment variable to use a base directory other than `/opt`.
 
 ### Initial Network
 
-First create data directory in `/opt/`, say `/opt/wemix`. Then, unpack gwemix.tar.gz in the directory.
+First create a data directory in `/opt/`, say `/opt/wemix`. Then, unpack `gwemix.tar.gz` in the directory.
 
-    mkdir /opt/wemix
-    cd /opt/wemix
-    tar xvfz <dir>/gwemix.tar.gz
+```shell
+mkdir /opt/wemix
+cd /opt/wemix
+tar xvfz <dir>/gwemix.tar.gz
+```
 
-Once initial members / accounts and nodes are determined (at least one member / account and node are required), create a configuration file using `conf/config.json.example` as a template, say `config.json`. A member designated as `bootnode` has a special meaning. Only that account can create the governance contracts, and only that node is allowed to generate blocks before governance contracts are established. These are recorded in the genesis block as the `coinbase` and the last 64 bytes of the `extraData`.
+Once initial members / accounts and nodes are determined (at least one member / account and node are required), create a configuration file using `conf/config.json.example` as a template, say `config.json`. At least one member must have `"bootnode": true`, and `gwemix wemix genesis` uses the first one in the list. Only the node of this `bootnode` member generates blocks before the governance contracts are established, and the governance contracts are the ones created by its account. `gwemix wemix genesis` records them in the genesis block: `coinbase` is the account (`addr`) of the `bootnode` member, and `extraData` is the `extraData` text of `config.json`, a newline and the node id of the `bootnode` member, hex-encoded. The `bootnode` field of `config.json` is separate from the P2P bootnodes given to `--bootnodes`.
+
+`config.json` has the following top-level fields.
+
+| Field | Description |
+|-------|-------------|
+| `extraData` | Free text recorded in the genesis block |
+| `staker`, `ecosystem`, `maintenance`, `feecollector` | Reward and fee receiving accounts |
+| `env` | Initial governance environment: ballot duration, staking min / max, block time and reward, gas and base fee parameters, `rewardDistributionMethod` |
+| `members` | Governance members: `addr`, `stake`, `name`, `id` (node id), `ip`, `port`, `bootnode`, and optionally `staker`, `voter`, `reward` (each defaults to `addr`) |
+| `accounts` | Initial accounts and `balance` in the genesis block |
 
 #### Account and Node IDs
 
-One can reuse existing accounts and nodes. Account files are in `keystore` directory, and `geth/nodekey` is the node key / id file. Or one can use `gwemix` to create accounts and node keys, and copy them to data directory.
+One can reuse existing accounts and nodes. Account files are in the `keystore` directory, and `geth/nodekey` is the node key / id file. The instance directory inside the data directory keeps go-ethereum's name, `geth`, even though the client is `gwemix`. Or one can use `gwemix` to create accounts and node keys, and copy them to the data directory.
 
 To create a new account file, run the following.
 
-    bin/gwemix wemix new-account --out <account-file-name>
+```shell
+bin/gwemix wemix new-account --out <account-file-name>
+```
 
 To create a new node key,
 
-    bin/gwemix wemix new-nodekey --out <node-key-file-name>
+```shell
+bin/gwemix wemix new-nodekey --out <node-key-file-name>
+```
 
-To get node id, which is the public key of a `nodekey`.
+To get the node id, which is the public key of a `nodekey`,
 
-    bin/gwemix wemix nodeid <node-key-file-name>
-    
-`idv5` is the one that should be used in config.json file.
+```shell
+bin/gwemix wemix nodeid <node-key-file-name>
+```
 
-#### First Node & Governance Contract Initialization
+`idv5` is the one that should be used in the `config.json` file.
 
-If you are to use existing or pre-created node key, copy the file to `geth` directory.
+#### The bootnode Member Node
 
-    mkdir geth
-    cp <node-key-file> geth/nodekey
+The node of the member with `"bootnode": true` creates the genesis block and deploys the governance contracts.
 
-The same for accounts
+**1. Place the node key and the account files.** Use the node key whose id is registered as this member's `id` in `config.json`. `init` in the next step wipes the chain data, but keeps `geth/nodekey` and `keystore`.
 
-    mkdir keystore
-    chmod 0700 keystore
-    cp <account-files> keystore/
+```shell
+mkdir geth
+cp <node-key-file> geth/nodekey
+mkdir keystore
+chmod 0700 keystore
+cp <account-files> keystore/
+```
 
-Running the following command generates `genesis.json`.
+**2. Initialize the node.** This generates `genesis.json` out of `config.json` and `conf/genesis-template.json`, writes `.rc` (see [Node settings](#node-settings-rc)) and initializes the chain data. `wemix` here is the name of the data directory under `/opt`.
 
-    bin/gwemix.sh init <node-name> config.json
+```shell
+bin/gwemix.sh init wemix config.json
+```
 
-e.g.
+**3. Start the node.**
 
-    bin/gwemix.sh init wemix config.json
+```shell
+bin/gwemix.sh start
+```
 
-Copy the newly created `genesis.json` to other nodes's data directories.
+**4. Deploy the governance contracts.** When the password is omitted, `gwemix` asks for it. The default minimum staking amount, 1,500,000 × 1e18 wei, is locked for the staker of every member, so each member's `stake` in `config.json` must be at least that amount, and the amount must be within `stakingMin` and `stakingMax` of `env` in `config.json`. This is a one-stop setup for testing; a real governance setup is a multi-step process involving several proposals and votes.
 
-Now start gwemix.
+```shell
+bin/gwemix.sh init-gov wemix config.json <account-file> [<password-or-password-file>]
+```
 
-    bin/gwemix.sh start
+**5. Check the result in the console.** `admin.wemixInfo` should show the nodes as configured in `config.json`.
 
-It's time to initialize governance contracts. Here we'll do a simple one-stop setup. Note that this is just for test. The real governance setup is a multi step process involving several proposals and votes. We'll prepare detailed governance setup documents later. Fow now, just do the following is enough.
+```
+bin/gwemix.sh console
+> admin.wemixInfo
+```
 
-    bin/gwemix.sh init-gov wemix config.json <account-file>
-    
-Now start the console, and check if governance contracts are set up or not.
+**6. Initialize etcd, and check it.**
 
-    bin/gwemix.sh console
-    > admin.wemixInfo
+```
+> admin.etcdInit()
+> admin.wemixInfo.etcd
+```
 
-If this shows nodes as configured in config.json, it's time to initialize etcd.
+The data directory now holds the following.
 
-    > admin.etcdInit()
+```
+/opt/wemix
+├── bin/           gwemix, gwemix.sh, logrot
+├── conf/          config.json.example, genesis-template.json
+├── etcd/          etcd data
+├── geth/          nodekey, chain data
+├── keystore/      account files
+├── logs/log       node log
+├── .rc            node settings
+├── config.json
+└── genesis.json   copy this to the other member nodes
+```
 
-Check if `etcd` is configured successfully.
+#### The Other Member Nodes
 
-    > admin.wemixInfo.etcd
+The other member nodes do not run `init`. When `<data-dir>/genesis.json` exists, `gwemix` uses it as the genesis block instead of a built-in one, so copying the file from the bootnode member node is what ties the nodes to the same chain.
 
-#### Other Initial Nodes
+**1. Create the data directory and unpack the tarball.**
 
-Set up the data directory and copy the `genesis` file as follows.
+```shell
+mkdir /opt/wemix
+cd /opt/wemix
+tar xvfz <dir>/gwemix.tar.gz
+```
 
-    mkdir /opt/wemix
-    cd /opt/wemix
-    mkdir geth
-    cp <node-key-file> geth/nodekey
-    mkdir keystore
-    chmod 0700 keystore
-    cp <account-files> keystore/
-    tar xvfz <dir>/wemix.tar.gz
-    # copy genesis.json
-    bin/gwemix.sh start
+**2. Place the node key and the account files.** Each node needs its own node key, registered as its own member `id` in `config.json`.
 
-Once these nodes are setup, the first node will automatically connect and chain synchronization will follow.
+```shell
+mkdir geth
+cp <node-key-file> geth/nodekey
+mkdir keystore
+chmod 0700 keystore
+cp <account-files> keystore/
+```
 
-### Wemix Info
+**3. Copy the `genesis.json` of the bootnode member node.**
 
-    bin/gwemix.sh console
-    ...
-    > admin.wemixInfo
+```shell
+cp <dir>/genesis.json .
+```
+
+**4. Start the node.**
+
+```shell
+bin/gwemix.sh start
+```
 
 ### Starting & Stopping Nodes
 
-To start or stop a single node
+`gwemix.sh` commands.
 
-    bin/gwemix.sh start
-    bin/gwemix.sh stop
+| Command | Description |
+|---------|-------------|
+| `init <node> <config.json>` | Wipe the node data, generate `genesis.json` and initialize the chain |
+| `init-gov <node> <config.json> <account-file> [<password>]` | Deploy the governance contracts |
+| `start [<node>]`, `restart [<node>]` | Start / restart a node. Output goes through `logrot` to `logs/log` |
+| `stop [<node>]` | Wait while this node holds the mining token, hand over the etcd leader, then stop the node |
+| `console [<node>]` | Attach a console to the node |
+| `wipe [<node>]` | Remove chain data, logs and etcd data |
+| `clean [<node>]` | Run `gwemix removedb` |
+| `start-nodes`, `restart-nodes`, `stop-nodes` | Run the command on the `NODES` list of `<host> <dir>` pairs (local or over ssh) |
+
+`start` opens HTTP and WS RPC on `0.0.0.0` and enables `--metrics`.
+
+#### Node settings (`.rc`)
+
+`gwemix.sh start` reads `<data-dir>/.rc`. `init` creates it with `PORT=8588` and `DISCOVER=0`.
+
+| Variable | Effect |
+|----------|--------|
+| `PORT` | HTTP port. WS is `PORT+10`, P2P is `PORT+1` |
+| `DISCOVER` | `0` adds `--nodiscover` |
+| `COINBASE` | `--miner.etherbase` |
+| `BOOT_NODES` | `--bootnodes` |
+| `TESTNET` | `1` adds `--wemix-testnet` |
+| `SYNC_MODE` | `full` or `snap`. Anything else, including an unset value, is `--syncmode full --gcmode archive` |
+| `MAX_TXS_PER_BLOCK` | `--maxtxsperblock` |
+| `NONCE_LIMIT` | `--noncelimit` |
+| `HUB` | `--hub` |
+| `LOG_FILESIZE`, `LOG_FILECOUNT` | `logrot` size (default `10M`) and count (default `5`) |
+| `GWEMIX_OPTS` | Extra `gwemix` options |
 
 ### Starting Non-mining Nodes
 
-First download genesis.json from existing nodes to a data directory.
-
-    bin/gwemix wemix download-genesis --url http://<ip> --out genesis.json
-
-After getting enodes of mining nodes, run gwemix as follows.
-
-    bin/gwemix --syncmode full --datadir <data-directory> --bootnodes <enodes> --http --http.addr 0.0.0.0
-
-### Starting Nodes With Docker
-
-See documentation [here](docs/container.md)
-
-### Starting Nodes For Local Test With Docker
-
-See documentation [here](local-docker-env/README.md)
-
-### The original go-ethereum README follows...
-
-## Go Ethereum
-
-Official Golang implementation of the Ethereum protocol.
-
-[![API Reference](
-https://camo.githubusercontent.com/915b7be44ada53c290eb157634330494ebe3e30a/68747470733a2f2f676f646f632e6f72672f6769746875622e636f6d2f676f6c616e672f6764646f3f7374617475732e737667
-)](https://pkg.go.dev/github.com/ethereum/go-ethereum?tab=doc)
-[![Go Report Card](https://goreportcard.com/badge/github.com/ethereum/go-ethereum)](https://goreportcard.com/report/github.com/ethereum/go-ethereum)
-[![Travis](https://travis-ci.com/ethereum/go-ethereum.svg?branch=master)](https://travis-ci.com/ethereum/go-ethereum)
-[![Discord](https://img.shields.io/badge/discord-join%20chat-blue.svg)](https://discord.gg/nthXNEv)
-
-Automated builds are available for stable releases and the unstable master branch. Binary
-archives are published at https://geth.ethereum.org/downloads/.
-
-## Building the source
-
-For prerequisites and detailed build instructions please read the [Installation Instructions](https://geth.ethereum.org/docs/install-and-build/installing-geth).
-
-Building `geth` requires both a Go (version 1.16 or later) and a C compiler. You can install
-them using your favourite package manager. Once the dependencies are installed, run
+First download `genesis.json` from existing nodes to a data directory.
 
 ```shell
-make geth
+bin/gwemix wemix download-genesis --url http://<ip>:<port> --out genesis.json
 ```
 
-or, to build the full suite of utilities:
+After getting the enodes of the bootnodes, run gwemix as follows. `--bootnodes` replaces the built-in bootnodes.
 
 ```shell
-make all
+bin/gwemix --syncmode full --datadir <data-directory> --bootnodes <enodes> --http --http.addr 0.0.0.0
 ```
 
-## Executables
+## Contributing
 
-The go-ethereum project comes with several wrappers/executables found in the `cmd`
-directory.
+Thank you for considering helping out with the source code. Please fork, fix, commit and send a pull request against the `dev` branch.
 
-|    Command    | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| :-----------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|  **`geth`**   | Our main Ethereum CLI client. It is the entry point into the Ethereum network (main-, test- or private net), capable of running as a full node (default), archive node (retaining all historical state) or a light node (retrieving data live). It can be used by other processes as a gateway into the Ethereum network via JSON RPC endpoints exposed on top of HTTP, WebSocket and/or IPC transports. `geth --help` and the [CLI page](https://geth.ethereum.org/docs/interface/command-line-options) for command line options.          |
-|   `clef`    | Stand-alone signing tool, which can be used as a backend signer for `geth`.  |
-|   `devp2p`    | Utilities to interact with nodes on the networking layer, without running a full blockchain. |
-|   `abigen`    | Source code generator to convert Ethereum contract definitions into easy to use, compile-time type-safe Go packages. It operates on plain [Ethereum contract ABIs](https://docs.soliditylang.org/en/develop/abi-spec.html) with expanded functionality if the contract bytecode is also available. However, it also accepts Solidity source files, making development much more streamlined. Please see our [Native DApps](https://geth.ethereum.org/docs/dapp/native-bindings) page for details. |
-|  `bootnode`   | Stripped down version of our Ethereum client implementation that only takes part in the network node discovery protocol, but does not run any of the higher level application protocols. It can be used as a lightweight bootstrap node to aid in finding peers in private networks.                                                                                                                                                                                                                                                                 |
-|     `evm`     | Developer utility version of the EVM (Ethereum Virtual Machine) that is capable of running bytecode snippets within a configurable environment and execution mode. Its purpose is to allow isolated, fine-grained debugging of EVM opcodes (e.g. `evm --code 60ff60ff --debug run`).                                                                                                                                                                                                                                                                     |
-|   `rlpdump`   | Developer utility tool to convert binary RLP ([Recursive Length Prefix](https://eth.wiki/en/fundamentals/rlp)) dumps (data encoding used by the Ethereum protocol both network as well as consensus wise) to user-friendlier hierarchical representation (e.g. `rlpdump --hex CE0183FFFFFFC4C304050583616263`).                                                                                                                                                                                                                                 |
-|   `puppeth`   | a CLI wizard that aids in creating a new Ethereum network.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+Please make sure your contributions adhere to the following guidelines.
 
-## Running `geth`
-
-Going through all the possible command line flags is out of scope here (please consult our
-[CLI Wiki page](https://geth.ethereum.org/docs/interface/command-line-options)),
-but we've enumerated a few common parameter combos to get you up to speed quickly
-on how you can run your own `geth` instance.
-
-### Hardware Requirements
-
-Minimum:
-
-* CPU with 2+ cores
-* 4GB RAM
-* 1TB free storage space to sync the Mainnet
-* 8 MBit/sec download Internet service
-
-Recommended:
-
-* Fast CPU with 4+ cores
-* 16GB+ RAM
-* High Performance SSD with at least 1TB free space
-* 25+ MBit/sec download Internet service
-
-### Full node on the main Ethereum network
-
-By far the most common scenario is people wanting to simply interact with the Ethereum
-network: create accounts; transfer funds; deploy and interact with contracts. For this
-particular use-case the user doesn't care about years-old historical data, so we can
-sync quickly to the current state of the network. To do so:
+- Go code must be formatted with `gofmt`, and Go and Solidity code must follow the layout of the surrounding code.
+- Commit messages are prefixed with the type of the change, e.g. `fix:`, `feat:`, `refactor:`, `test:`, `docs:` or `chore:`.
+- The linters and the unit tests must pass. The `dev-ci` workflow runs them on a pull request, along with the tarball build (`make gwemix.tar.gz`).
 
 ```shell
-$ geth console
+make lint
+make test-short
 ```
 
-This command will:
- * Start `geth` in snap sync mode (default, can be changed with the `--syncmode` flag),
-   causing it to download more data in exchange for avoiding processing the entire history
-   of the Ethereum network, which is very CPU intensive.
- * Start up `geth`'s built-in interactive [JavaScript console](https://geth.ethereum.org/docs/interface/javascript-console),
-   (via the trailing `console` subcommand) through which you can interact using [`web3` methods](https://github.com/ChainSafe/web3.js/blob/0.20.7/DOCUMENTATION.md) 
-   (note: the `web3` version bundled within `geth` is very old, and not up to date with official docs),
-   as well as `geth`'s own [management APIs](https://geth.ethereum.org/docs/rpc/server).
-   This tool is optional and if you leave it out you can always attach to an already running
-   `geth` instance with `geth attach`.
+Governance contract tests are in `wemix/governance-contract/test`.
 
-### A Full node on the Görli test network
+## Documentation
 
-Transitioning towards developers, if you'd like to play around with creating Ethereum
-contracts, you almost certainly would like to do that without any real money involved until
-you get the hang of the entire system. In other words, instead of attaching to the main
-network, you want to join the **test** network with your node, which is fully equivalent to
-the main network, but with play-Ether only.
-
-```shell
-$ geth --goerli console
-```
-
-The `console` subcommand has the exact same meaning as above and they are equally
-useful on the testnet too. Please, see above for their explanations if you've skipped here.
-
-Specifying the `--goerli` flag, however, will reconfigure your `geth` instance a bit:
-
- * Instead of connecting the main Ethereum network, the client will connect to the Görli
-   test network, which uses different P2P bootnodes, different network IDs and genesis
-   states.
- * Instead of using the default data directory (`~/.ethereum` on Linux for example), `geth`
-   will nest itself one level deeper into a `goerli` subfolder (`~/.ethereum/goerli` on
-   Linux). Note, on OSX and Linux this also means that attaching to a running testnet node
-   requires the use of a custom endpoint since `geth attach` will try to attach to a
-   production node endpoint by default, e.g.,
-   `geth attach <datadir>/goerli/geth.ipc`. Windows users are not affected by
-   this.
-
-*Note: Although there are some internal protective measures to prevent transactions from
-crossing over between the main network and test network, you should make sure to always
-use separate accounts for play-money and real-money. Unless you manually move
-accounts, `geth` will by default correctly separate the two networks and will not make any
-accounts available between them.*
-
-### Full node on the Rinkeby test network
-
-Go Ethereum also supports connecting to the older proof-of-authority based test network
-called [*Rinkeby*](https://www.rinkeby.io) which is operated by members of the community.
-
-```shell
-$ geth --rinkeby console
-```
-
-### Full node on the Ropsten test network
-
-In addition to Görli and Rinkeby, Geth also supports the ancient Ropsten testnet. The
-Ropsten test network is based on the Ethash proof-of-work consensus algorithm. As such,
-it has certain extra overhead and is more susceptible to reorganization attacks due to the
-network's low difficulty/security.
-
-```shell
-$ geth --ropsten console
-```
-
-*Note: Older Geth configurations store the Ropsten database in the `testnet` subdirectory.*
-
-### Configuration
-
-As an alternative to passing the numerous flags to the `geth` binary, you can also pass a
-configuration file via:
-
-```shell
-$ geth --config /path/to/your_config.toml
-```
-
-To get an idea how the file should look like you can use the `dumpconfig` subcommand to
-export your existing configuration:
-
-```shell
-$ geth --your-favourite-flags dumpconfig
-```
-
-*Note: This works only with `geth` v1.6.0 and above.*
-
-#### Docker quick start
-
-One of the quickest ways to get Ethereum up and running on your machine is by using
-Docker:
-
-```shell
-docker run -d --name ethereum-node -v /Users/alice/ethereum:/root \
-           -p 8545:8545 -p 30303:30303 \
-           ethereum/client-go
-```
-
-This will start `geth` in snap-sync mode with a DB memory allowance of 1GB just as the
-above command does.  It will also create a persistent volume in your home directory for
-saving your blockchain as well as map the default ports. There is also an `alpine` tag
-available for a slim version of the image.
-
-Do not forget `--http.addr 0.0.0.0`, if you want to access RPC from other containers
-and/or hosts. By default, `geth` binds to the local interface and RPC endpoints are not
-accessible from the outside.
-
-### Programmatically interfacing `geth` nodes
-
-As a developer, sooner rather than later you'll want to start interacting with `geth` and the
-Ethereum network via your own programs and not manually through the console. To aid
-this, `geth` has built-in support for a JSON-RPC based APIs ([standard APIs](https://eth.wiki/json-rpc/API)
-and [`geth` specific APIs](https://geth.ethereum.org/docs/rpc/server)).
-These can be exposed via HTTP, WebSockets and IPC (UNIX sockets on UNIX based
-platforms, and named pipes on Windows).
-
-The IPC interface is enabled by default and exposes all the APIs supported by `geth`,
-whereas the HTTP and WS interfaces need to manually be enabled and only expose a
-subset of APIs due to security reasons. These can be turned on/off and configured as
-you'd expect.
-
-HTTP based JSON-RPC API options:
-
-  * `--http` Enable the HTTP-RPC server
-  * `--http.addr` HTTP-RPC server listening interface (default: `localhost`)
-  * `--http.port` HTTP-RPC server listening port (default: `8545`)
-  * `--http.api` API's offered over the HTTP-RPC interface (default: `eth,net,web3`)
-  * `--http.corsdomain` Comma separated list of domains from which to accept cross origin requests (browser enforced)
-  * `--ws` Enable the WS-RPC server
-  * `--ws.addr` WS-RPC server listening interface (default: `localhost`)
-  * `--ws.port` WS-RPC server listening port (default: `8546`)
-  * `--ws.api` API's offered over the WS-RPC interface (default: `eth,net,web3`)
-  * `--ws.origins` Origins from which to accept websockets requests
-  * `--ipcdisable` Disable the IPC-RPC server
-  * `--ipcapi` API's offered over the IPC-RPC interface (default: `admin,debug,eth,miner,net,personal,shh,txpool,web3`)
-  * `--ipcpath` Filename for IPC socket/pipe within the datadir (explicit paths escape it)
-
-You'll need to use your own programming environments' capabilities (libraries, tools, etc) to
-connect via HTTP, WS or IPC to a `geth` node configured with the above flags and you'll
-need to speak [JSON-RPC](https://www.jsonrpc.org/specification) on all transports. You
-can reuse the same connection for multiple requests!
-
-**Note: Please understand the security implications of opening up an HTTP/WS based
-transport before doing so! Hackers on the internet are actively trying to subvert
-Ethereum nodes with exposed APIs! Further, all browser tabs can access locally
-running web servers, so malicious web pages could try to subvert locally available
-APIs!**
-
-### Operating a private network
-
-Maintaining your own private network is more involved as a lot of configurations taken for
-granted in the official networks need to be manually set up.
-
-#### Defining the private genesis state
-
-First, you'll need to create the genesis state of your networks, which all nodes need to be
-aware of and agree upon. This consists of a small JSON file (e.g. call it `genesis.json`):
-
-```json
-{
-  "config": {
-    "chainId": <arbitrary positive integer>,
-    "homesteadBlock": 0,
-    "eip150Block": 0,
-    "eip155Block": 0,
-    "eip158Block": 0,
-    "byzantiumBlock": 0,
-    "constantinopleBlock": 0,
-    "petersburgBlock": 0,
-    "istanbulBlock": 0,
-    "berlinBlock": 0,
-    "londonBlock": 0
-  },
-  "alloc": {},
-  "coinbase": "0x0000000000000000000000000000000000000000",
-  "difficulty": "0x20000",
-  "extraData": "",
-  "gasLimit": "0x2fefd8",
-  "nonce": "0x0000000000000042",
-  "mixhash": "0x0000000000000000000000000000000000000000000000000000000000000000",
-  "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
-  "timestamp": "0x00"
-}
-```
-
-The above fields should be fine for most purposes, although we'd recommend changing
-the `nonce` to some random value so you prevent unknown remote nodes from being able
-to connect to you. If you'd like to pre-fund some accounts for easier testing, create
-the accounts and populate the `alloc` field with their addresses.
-
-```json
-"alloc": {
-  "0x0000000000000000000000000000000000000001": {
-    "balance": "111111111"
-  },
-  "0x0000000000000000000000000000000000000002": {
-    "balance": "222222222"
-  }
-}
-```
-
-With the genesis state defined in the above JSON file, you'll need to initialize **every**
-`geth` node with it prior to starting it up to ensure all blockchain parameters are correctly
-set:
-
-```shell
-$ geth init path/to/genesis.json
-```
-
-#### Creating the rendezvous point
-
-With all nodes that you want to run initialized to the desired genesis state, you'll need to
-start a bootstrap node that others can use to find each other in your network and/or over
-the internet. The clean way is to configure and run a dedicated bootnode:
-
-```shell
-$ bootnode --genkey=boot.key
-$ bootnode --nodekey=boot.key
-```
-
-With the bootnode online, it will display an [`enode` URL](https://eth.wiki/en/fundamentals/enode-url-format)
-that other nodes can use to connect to it and exchange peer information. Make sure to
-replace the displayed IP address information (most probably `[::]`) with your externally
-accessible IP to get the actual `enode` URL.
-
-*Note: You could also use a full-fledged `geth` node as a bootnode, but it's the less
-recommended way.*
-
-#### Starting up your member nodes
-
-With the bootnode operational and externally reachable (you can try
-`telnet <ip> <port>` to ensure it's indeed reachable), start every subsequent `geth`
-node pointed to the bootnode for peer discovery via the `--bootnodes` flag. It will
-probably also be desirable to keep the data directory of your private network separated, so
-do also specify a custom `--datadir` flag.
-
-```shell
-$ geth --datadir=path/to/custom/data/folder --bootnodes=<bootnode-enode-url-from-above>
-```
-
-*Note: Since your network will be completely cut off from the main and test networks, you'll
-also need to configure a miner to process transactions and create new blocks for you.*
-
-#### Running a private miner
-
-Mining on the public Ethereum network is a complex task as it's only feasible using GPUs,
-requiring an OpenCL or CUDA enabled `ethminer` instance. For information on such a
-setup, please consult the [EtherMining subreddit](https://www.reddit.com/r/EtherMining/)
-and the [ethminer](https://github.com/ethereum-mining/ethminer) repository.
-
-In a private network setting, however a single CPU miner instance is more than enough for
-practical purposes as it can produce a stable stream of blocks at the correct intervals
-without needing heavy resources (consider running on a single thread, no need for multiple
-ones either). To start a `geth` instance for mining, run it with all your usual flags, extended
-by:
-
-```shell
-$ geth <usual-flags> --mine --miner.threads=1 --miner.etherbase=0x0000000000000000000000000000000000000000
-```
-
-Which will start mining blocks and transactions on a single CPU thread, crediting all
-proceedings to the account specified by `--miner.etherbase`. You can further tune the mining
-by changing the default gas limit blocks converge to (`--miner.targetgaslimit`) and the price
-transactions are accepted at (`--miner.gasprice`).
-
-## Contribution
-
-Thank you for considering to help out with the source code! We welcome contributions
-from anyone on the internet, and are grateful for even the smallest of fixes!
-
-If you'd like to contribute to go-ethereum, please fork, fix, commit and send a pull request
-for the maintainers to review and merge into the main code base. If you wish to submit
-more complex changes though, please check up with the core devs first on [our Discord Server](https://discord.gg/invite/nthXNEv)
-to ensure those changes are in line with the general philosophy of the project and/or get
-some early feedback which can make both your efforts much lighter as well as our review
-and merge procedures quick and simple.
-
-Please make sure your contributions adhere to our coding guidelines:
-
- * Code must adhere to the official Go [formatting](https://golang.org/doc/effective_go.html#formatting)
-   guidelines (i.e. uses [gofmt](https://golang.org/cmd/gofmt/)).
- * Code must be documented adhering to the official Go [commentary](https://golang.org/doc/effective_go.html#commentary)
-   guidelines.
- * Pull requests need to be based on and opened against the `master` branch.
- * Commit messages should be prefixed with the package(s) they modify.
-   * E.g. "eth, rpc: make trace configs optional"
-
-Please see the [Developers' Guide](https://geth.ethereum.org/docs/developers/devguide)
-for more details on configuring your environment, managing project dependencies, and
-testing procedures.
+| Document | Description |
+|----------|-------------|
+| [docs/container.md](docs/container.md) | Starting nodes with Docker. The compose file in `containers/docker/wemix` defines three nodes and publishes ports 8588, 8589 and 8598 of the first one |
+| [local-docker-env/README.md](local-docker-env/README.md) | Starting nodes for local tests with Docker |
+| [docs/FEEDELEGATION.md](docs/FEEDELEGATION.md) | Fee delegation transactions (Applepie) |
+| [docs/CROISSANT.md](docs/CROISSANT.md) | Croissant hard fork |
+| [docs/vrf.md](docs/vrf.md) | VRF usage |
 
 ## License
 
-The go-ethereum library (i.e. all code outside of the `cmd` directory) is licensed under the
-[GNU Lesser General Public License v3.0](https://www.gnu.org/licenses/lgpl-3.0.en.html),
-also included in our repository in the `COPYING.LESSER` file.
+Files derived from go-ethereum are licensed under their original licenses. Files outside the `cmd` directory are licensed under the [GNU Lesser General Public License v3.0](https://www.gnu.org/licenses/lgpl-3.0.en.html), included in this repository in the `COPYING.LESSER` file. Files inside the `cmd` directory are licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.en.html), included in the `COPYING` file.
 
-The go-ethereum binaries (i.e. all code inside of the `cmd` directory) is licensed under the
-[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.en.html), also
-included in our repository in the `COPYING` file.
+The governance contracts in `wemix/governance-contract/contracts` are licensed under the MIT License. The OpenZeppelin contracts in the `openzeppelin` subdirectory and the other git submodules listed in `.gitmodules` are licensed under their own licenses.
