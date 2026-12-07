@@ -56,3 +56,39 @@ func TestRemoteTxRejectedWhenUnmineableAtMinBaseFee(t *testing.T) {
 		t.Fatalf("mineable remote tx wrongly rejected: %v", err)
 	}
 }
+
+// Before London there is no baseFee: the miner compares the tip alone, so a
+// legacy tx priced exactly at pool.gasPrice is mineable and must still enter on
+// the remote path. The minimum-baseFee gate must not apply here.
+func TestRemoteLegacyTxAcceptedAtPoolPriceBeforeLondon(t *testing.T) {
+	// No t.Parallel(): flips params.DropUnderPriced, see the test above.
+	preLondon := *params.TestChainConfig
+	preLondon.LondonBlock = nil
+	pool, _ := setupTxPoolWithConfig(&preLondon)
+	defer pool.Stop()
+
+	prev := params.DropUnderPriced
+	params.DropUnderPriced = true
+	defer func() { params.DropUnderPriced = prev }()
+
+	pool.SetGasPrice(big.NewInt(100))
+
+	fund := new(big.Int).Mul(big.NewInt(1e18), big.NewInt(1e6))
+
+	tests := []struct {
+		name     string
+		gasPrice int64
+		want     error
+	}{
+		{name: "at pool price is mineable", gasPrice: 100, want: nil},
+		{name: "below pool price", gasPrice: 99, want: ErrUnderpriced},
+	}
+	for _, tc := range tests {
+		key, _ := crypto.GenerateKey()
+		testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), fund)
+		tx := pricedTransaction(0, 100000, big.NewInt(tc.gasPrice), key)
+		if err := pool.AddRemote(tx); err != tc.want {
+			t.Errorf("%s: got err %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
