@@ -819,7 +819,7 @@ func TestSkipMiningTokenAcquisitionWhenWorkerStopped(t *testing.T) {
 
 	cfg := new(params.ChainConfig)
 	*cfg = *params.TestChainConfig
-	cfg.CroissantBlock = nil
+	cfg.DalgonaBlock = nil
 
 	w, _ := newTestWorker(t, cfg, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()), rawdb.NewMemoryDatabase(), 0)
 	defer w.close()
@@ -906,7 +906,7 @@ func TestCommitWorkPrefetcherCleanup(t *testing.T) {
 
 	cfg := new(params.ChainConfig)
 	*cfg = *params.TestChainConfig
-	cfg.CroissantBlock = nil
+	cfg.DalgonaBlock = nil
 
 	engine := ethash.NewFaker()
 	defer engine.Close()
