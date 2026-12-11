@@ -698,6 +698,17 @@ func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
 	if !local && tx.GasTipCapIntCmp(pool.gasPrice) < 0 {
 		return ErrUnderpriced
 	}
+	// Wemix: effectiveGasTip is a correctness check, not a local-only courtesy.
+	// --txpool.nolocals routes RPC tx through the remote path, which otherwise
+	// skips it, so a tx that can never be mined sits pending forever. baseFee
+	// varies per block, so gate remote entry on the minimum possible baseFee
+	// (CalcBaseFee floors it at params.MinBaseFee): if effectiveGasTip falls
+	// short even there, the tx is un-mineable at any baseFee. Before London
+	// there is no baseFee and the miner compares the tip alone, so the gate
+	// only applies once EIP-1559 is active.
+	if !local && pool.eip1559 && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, big.NewInt(params.MinBaseFee)) < 0 {
+		return ErrUnderpriced
+	}
 	// Wemix: drop transactions if given fees are less than maxPriorityFeePerGas + baseFee
 	if local && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, pool.priced.urgent.baseFee) < 0 {
 		return ErrUnderpriced
