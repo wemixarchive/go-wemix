@@ -122,6 +122,7 @@ const (
 	BaseFeeChangeDenominator = 8          // Bounds the amount the base fee can change between blocks.
 	ElasticityMultiplier     = 2          // Bounds the maximum gas limit an EIP-1559 block may have.
 	InitialBaseFee           = 1000000000 // Initial base fee for EIP-1559 blocks.
+	MinBaseFee               = 1          // Lower bound CalcBaseFee keeps the base fee at when it decreases.
 
 	MaxCodeSize        = 253952 // Maximum bytecode to permit for a contract
 	MaxTransactionSize = 262144 // Maximum transaction size
