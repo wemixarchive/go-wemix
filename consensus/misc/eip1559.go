@@ -130,16 +130,16 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 			baseFeeDelta = x.Div(y, baseFeeChangeDenominator)
 			return math.BigMax(
 				x.Sub(parent.BaseFee, baseFeeDelta),
-				common.Big1,
+				big.NewInt(params.MinBaseFee),
 			)
 		} else {
 			baseFeeDelta = x.Div(y.Mul(y, baseFeeChangeRate), big.NewInt(100))
-			if baseFeeDelta.Cmp(common.Big0) == 0 && parent.BaseFee.Cmp(common.Big1) > 0 {
+			if baseFeeDelta.Cmp(common.Big0) == 0 && parent.BaseFee.Cmp(big.NewInt(params.MinBaseFee)) > 0 {
 				baseFeeDelta.SetUint64(1)
 			}
 			return math.BigMin(math.BigMax(
 				x.Sub(parent.BaseFee, baseFeeDelta),
-				common.Big1,
+				big.NewInt(params.MinBaseFee),
 			), maxBaseFee)
 		}
 	}
