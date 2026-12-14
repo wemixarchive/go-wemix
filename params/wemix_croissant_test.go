@@ -58,7 +58,7 @@ func TestCroissantCompatibility(t *testing.T) {
 }
 
 // TestWemixNetworksScheduleCroissant pins the Croissant block of mainnet and
-// testnet, keeps Dalgona unset, and checks the fork order. go-wbft must use the
+// testnet, keeps ProvisionalWBFT unset, and checks the fork order. go-wbft must use the
 // same Croissant blocks.
 func TestWemixNetworksScheduleCroissant(t *testing.T) {
 	for _, tt := range []struct {
@@ -72,8 +72,8 @@ func TestWemixNetworksScheduleCroissant(t *testing.T) {
 		if tt.cfg.CroissantBlock == nil || tt.cfg.CroissantBlock.Int64() != tt.croissant {
 			t.Errorf("%s: CroissantBlock = %v, want %d", tt.name, tt.cfg.CroissantBlock, tt.croissant)
 		}
-		if tt.cfg.DalgonaBlock != nil {
-			t.Errorf("%s: DalgonaBlock = %v, want nil until scheduled", tt.name, tt.cfg.DalgonaBlock)
+		if tt.cfg.ProvisionalWBFTBlock != nil {
+			t.Errorf("%s: ProvisionalWBFTBlock = %v, want nil until scheduled", tt.name, tt.cfg.ProvisionalWBFTBlock)
 		}
 		if err := tt.cfg.CheckConfigForkOrder(); err != nil {
 			t.Errorf("%s: %v", tt.name, err)
