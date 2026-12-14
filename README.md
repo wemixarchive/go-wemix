@@ -196,9 +196,10 @@ Wemix hard forks are activated by block number. A private network enables a fork
 | Applepie | `applepieBlock` | 20,476,911 | 26,240,268 | Fee delegation transactions ([docs](docs/FEEDELEGATION.md)) |
 | Brioche | `briocheBlock` | 53,525,500 | 59,414,700 | Block reward halving |
 | Croissant | `croissantBlock` | 134,004,000 | 138,903,600 | EIP-3855, EIP-3860 and EIP-3651 from Ethereum's Shanghai ([docs](docs/CROISSANT.md)) |
-| Dalgona | `dalgonaBlock` | not scheduled | not scheduled | Switch to WBFT consensus: go-wemix stops, go-wbft takes over |
+| Dalgona | `dalgonaBlock` | not scheduled | not scheduled | - |
+| ProvisionalWBFT | `provisionalWbftBlock` | not scheduled | not scheduled | Switch to WBFT consensus: go-wemix stops, go-wbft takes over. Schedule and fork name are provisional |
 
-`gwemix` rejects headers at and after the Dalgona block. Since `wemix/scripts/genesis-template.json` sets `"dalgonaBlock": 100`, a private network created from the template has to change or remove that key to run past block 99.
+`gwemix` rejects headers at and after the ProvisionalWBFT block. Since `wemix/scripts/genesis-template.json` sets `"provisionalWbftBlock": 100`, a private network created from the template has to change or remove that key to run past block 99.
 
 ## Helper Commands
 

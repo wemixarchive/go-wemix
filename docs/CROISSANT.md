@@ -6,7 +6,8 @@ activated, and where go-wemix deliberately differs from go-ethereum.
 
 Fork names are desserts in alphabetical order of activation: Applepie,
 Brioche, Croissant, Dalgona. The WBFT consensus switch was planned as
-Croissant. It now comes after this fork and is called Dalgona.
+Croissant. It now comes later as ProvisionalWBFT, whose schedule and fork name
+are not decided yet.
 
 ## Scope
 
@@ -57,25 +58,28 @@ The fork block is `ChainConfig.CroissantBlock`, `croissantBlock` in a genesis
 | Mainnet | 134,004,000 | 2027-01-18 11:00:42 |
 | Testnet | 138,903,600 | 2026-12-11 11:00:13 |
 
-The expected times assume one block per second. `dalgonaBlock` stays unset on
-both networks until it is scheduled. go-wbft sets the same Croissant blocks,
-because it re-executes the blocks go-wemix produced. Once a node has passed a
-fork block, moving it is rejected as an incompatible config change.
+The expected times assume one block per second. `dalgonaBlock` and
+`provisionalWbftBlock` stay unset on both networks until they are scheduled.
+go-wbft sets the same Croissant blocks, because it re-executes the blocks
+go-wemix produced. Once a node has passed a fork block, moving it is rejected
+as an incompatible config change.
 
-### Order with Dalgona
+### Order with ProvisionalWBFT
 
-go-wemix does not enforce an order between Croissant and Dalgona, as with its
-other forks. go-wemix stops at the Dalgona block, so a Croissant block at or
-after Dalgona never runs in go-wemix. go-wbft, which takes over at Dalgona,
-applies the three EIPs from Dalgona on whether or not Croissant is scheduled.
+go-wemix does not enforce an order between Croissant and ProvisionalWBFT, as
+with its other forks. go-wemix stops at the ProvisionalWBFT block, so a
+Croissant block at or after ProvisionalWBFT never runs in go-wemix. go-wbft,
+which takes over at ProvisionalWBFT, applies the three EIPs from
+ProvisionalWBFT on whether or not Croissant is scheduled.
 
 ### Renamed genesis key
 
-Before this fork existed, the WBFT switch used the key `croissantBlock`. It is
-now `dalgonaBlock`, and `croissantBlock` schedules this fork. Unknown keys in
-a genesis `config` are ignored, so a private network genesis written for the
-old meaning still loads, but its `croissantBlock` now activates the EIPs below
-instead of stopping go-wemix. Rename the key to `dalgonaBlock` in such files.
+The WBFT switch previously used `croissantBlock` and later `dalgonaBlock`. It
+is now `provisionalWbftBlock`, while `croissantBlock` schedules this fork and
+`dalgonaBlock` schedules the Dalgona fork. A private network genesis written
+for an earlier key still loads, but its `croissantBlock` or `dalgonaBlock` now
+schedules another fork instead of stopping go-wemix. Rename the key to
+`provisionalWbftBlock` in such files.
 
 ## Changes at the fork block
 
