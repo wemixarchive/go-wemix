@@ -486,8 +486,10 @@ func (pool *TxPool) SetGasPrice(price *big.Int) {
 	pool.gasPrice = price
 	// if the min miner fee increased, remove transactions below the new threshold
 	if price.Cmp(old) > 0 {
-		// pool.priced is sorted by GasFeeCap, so we have to iterate through pool.all instead
-		drop := pool.all.RemotesBelowTip(price)
+		// pool.priced is sorted by GasFeeCap, so we have to iterate through pool.all instead.
+		// Wemix: prune by the same criterion remote entry uses, so a tx that the
+		// new threshold would reject at entry does not stay in the pool.
+		drop := pool.all.RemotesBelowTip(price, pool.remoteTipBaseFee())
 		for _, tx := range drop {
 			pool.removeTx(tx.Hash(), false)
 		}
@@ -646,6 +648,18 @@ func (pool *TxPool) local() map[common.Address]types.Transactions {
 	return txs
 }
 
+// remoteTipBaseFee returns the baseFee at which a remote transaction's
+// effectiveGasTip must reach pool.gasPrice, or nil when only GasTipCap is
+// compared. Remote entry and the SetGasPrice prune both use it, so a transaction
+// the pool would reject at entry is never kept after the threshold rises.
+// The caller must hold pool.mu.
+func (pool *TxPool) remoteTipBaseFee() *big.Int {
+	if !pool.eip1559 || !params.DropUnderPriced {
+		return nil
+	}
+	return big.NewInt(params.MinBaseFee)
+}
+
 // validateTx checks whether a transaction is valid according to the consensus
 // rules and adheres to some heuristic limits of the local node (price and size).
 func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
@@ -713,8 +727,10 @@ func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
 	// short even there, the tx is un-mineable at any baseFee. Before London
 	// there is no baseFee and the miner compares the tip alone, so the gate
 	// only applies once EIP-1559 is active.
-	if !local && pool.eip1559 && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, big.NewInt(params.MinBaseFee)) < 0 {
-		return ErrUnderpriced
+	if !local {
+		if baseFee := pool.remoteTipBaseFee(); baseFee != nil && tx.EffectiveGasTipIntCmp(pool.gasPrice, baseFee) < 0 {
+			return ErrUnderpriced
+		}
 	}
 	// Wemix: drop transactions if given fees are less than maxPriorityFeePerGas + baseFee
 	if local && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, pool.priced.urgent.baseFee) < 0 {
@@ -1981,11 +1997,12 @@ func (t *txLookup) RemoteToLocals(locals *accountSet) int {
 	return migrated
 }
 
-// RemotesBelowTip finds all remote transactions below the given tip threshold.
-func (t *txLookup) RemotesBelowTip(threshold *big.Int) types.Transactions {
+// RemotesBelowTip finds all remote transactions whose effective tip at baseFee
+// is below the given tip threshold. A nil baseFee compares GasTipCap alone.
+func (t *txLookup) RemotesBelowTip(threshold, baseFee *big.Int) types.Transactions {
 	found := make(types.Transactions, 0, 128)
 	t.Range(func(hash common.Hash, tx *types.Transaction, local bool) bool {
-		if tx.GasTipCapIntCmp(threshold) < 0 {
+		if tx.EffectiveGasTipIntCmp(threshold, baseFee) < 0 {
 			found = append(found, tx)
 		}
 		return true
