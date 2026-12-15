@@ -42,10 +42,7 @@ const (
 	// maxBlockFetchers is the max number of goroutines to spin up to pull blocks
 	// for the fee history calculation (mostly relevant for LES).
 	maxBlockFetchers = 4
-
-	// maxQueryLimit is the max number of reward percentiles accepted by a single
-	// fee history request. Each block result holds one value per percentile, so
-	// without a cap the response and cache key size grow with the request body.
+	// maxQueryLimit is the max number of requested percentiles.
 	maxQueryLimit = 100
 )
 
