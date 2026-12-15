@@ -13,11 +13,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/ethdb"
 )
 
 // same gas as eth_call when no gas cap is configured
@@ -39,13 +37,7 @@ func newBlockStateCallerAtParent(chain consensus.ChainHeaderReader, header *type
 	number := header.Number.Uint64() - 1
 	parent := chain.GetHeader(header.ParentHash, number)
 	if parent == nil {
-		// core.GenerateChain hands over a chain reader without headers
-		if reader, ok := db.TrieDB().DiskDB().(ethdb.Reader); ok {
-			parent = rawdb.ReadHeader(reader, header.ParentHash, number)
-		}
-		if parent == nil {
-			return nil, consensus.ErrUnknownAncestor
-		}
+		return nil, consensus.ErrUnknownAncestor
 	}
 	statedb, err := state.New(parent.Root, db, nil)
 	if err != nil {

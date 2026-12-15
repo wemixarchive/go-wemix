@@ -15,10 +15,12 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind/backends"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	gov "github.com/ethereum/go-ethereum/wemix/bind"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
@@ -251,5 +253,54 @@ func TestCalculateRewardsDalgonaGate(t *testing.T) {
 	}
 	if atomic.LoadInt32(&requests) == 0 {
 		t.Fatal("pre-fork: expected RPC requests")
+	}
+}
+
+// GenerateChain with multiple blocks must resolve each block's parent header
+// through fakeChainReader without falling back to rawdb.
+func TestGenerateChainRewardsWithDalgona(t *testing.T) {
+	sim, owner := deployGovForTest(t)
+	bc := sim.Blockchain()
+	parent := bc.CurrentBlock()
+	db, ok := bc.StateCache().TrieDB().DiskDB().(ethdb.Database)
+	if !ok {
+		t.Fatal("expected ethdb.Database behind StateCache")
+	}
+	if err := bc.StateCache().TrieDB().Commit(parent.Root(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner}
+	t.Cleanup(func() { admin = prevAdmin })
+
+	prevConsensus := params.ConsensusMethod
+	params.ConsensusMethod = params.ConsensusPoA
+	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
+
+	prevSign := wemixminer.SignBlockFunc
+	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+		return owner, nil, nil
+	}
+	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })
+
+	prevBuildParams := wemixminer.GetBlockBuildParametersFunc
+	wemixminer.GetBlockBuildParametersFunc = nil
+	t.Cleanup(func() { wemixminer.GetBlockBuildParametersFunc = prevBuildParams })
+
+	cfg := *bc.Config()
+	cfg.DalgonaBlock = big.NewInt(0)
+
+	blocks, _ := core.GenerateChain(&cfg, parent, ethash.NewFaker(), db, 2, nil)
+	if len(blocks) != 2 {
+		t.Fatalf("generated %d blocks, want 2", len(blocks))
+	}
+	for i, blk := range blocks {
+		if blk == nil {
+			t.Fatalf("block %d is nil", i)
+		}
+		if len(blk.Header().Rewards) == 0 {
+			t.Fatalf("block %d (num=%v): empty Rewards", i, blk.Number())
+		}
 	}
 }
