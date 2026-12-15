@@ -4,11 +4,6 @@ Croissant brings the EVM-level part of Ethereum's Shanghai upgrade to go-wemix.
 This document describes what changes at the fork block, how the fork is
 activated, and where go-wemix deliberately differs from go-ethereum.
 
-Fork names are desserts in alphabetical order of activation: Applepie,
-Brioche, Croissant, Dalgona. The WBFT consensus switch was planned as
-Croissant. It now comes later as ProvisionalWBFT, whose schedule and fork name
-are not decided yet.
-
 ## Scope
 
 Ethereum's Shanghai bundles five EIPs. Croissant adopts the three that change
@@ -52,34 +47,6 @@ The fork block is `ChainConfig.CroissantBlock`, `croissantBlock` in a genesis
 - `nil` (absent): the fork never activates and the EVM is unchanged.
 - `0`: the chain starts on Croissant.
 - `N`: blocks `N` and later run the Croissant rules.
-
-| Network | `croissantBlock` | Expected time (KST) |
-|---------|------------------|---------------------|
-| Mainnet | 134,004,000 | 2027-01-18 11:00:42 |
-| Testnet | 138,903,600 | 2026-12-11 11:00:13 |
-
-The expected times assume one block per second. `dalgonaBlock` and
-`provisionalWbftBlock` stay unset on both networks until they are scheduled.
-go-wbft sets the same Croissant blocks, because it re-executes the blocks
-go-wemix produced. Once a node has passed a fork block, moving it is rejected
-as an incompatible config change.
-
-### Order with ProvisionalWBFT
-
-go-wemix does not enforce an order between Croissant and ProvisionalWBFT, as
-with its other forks. go-wemix stops at the ProvisionalWBFT block, so a
-Croissant block at or after ProvisionalWBFT never runs in go-wemix. go-wbft,
-which takes over at ProvisionalWBFT, applies the three EIPs from
-ProvisionalWBFT on whether or not Croissant is scheduled.
-
-### Renamed genesis key
-
-The WBFT switch previously used `croissantBlock` and later `dalgonaBlock`. It
-is now `provisionalWbftBlock`, while `croissantBlock` schedules this fork and
-`dalgonaBlock` schedules the Dalgona fork. A private network genesis written
-for an earlier key still loads, but its `croissantBlock` or `dalgonaBlock` now
-schedules another fork instead of stopping go-wemix. Rename the key to
-`provisionalWbftBlock` in such files.
 
 ## Changes at the fork block
 
