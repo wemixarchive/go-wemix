@@ -884,25 +884,23 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool) Rules {
 		chainID = new(big.Int)
 	}
 	return Rules{
-		ChainID:          new(big.Int).Set(chainID),
-		IsHomestead:      c.IsHomestead(num),
-		IsEIP150:         c.IsEIP150(num),
-		IsEIP155:         c.IsEIP155(num),
-		IsEIP158:         c.IsEIP158(num),
-		IsByzantium:      c.IsByzantium(num),
-		IsConstantinople: c.IsConstantinople(num),
-		IsPetersburg:     c.IsPetersburg(num),
-		IsIstanbul:       c.IsIstanbul(num),
-		IsBerlin:         c.IsBerlin(num),
-		IsLondon:         c.IsLondon(num),
-		IsMerge:          isMerge,
-		IsPangyo:         c.IsPangyo(num),
-		IsApplepie:       c.IsApplepie(num),
-		IsBrioche:        c.IsBrioche(num),
-		IsCroissant:      c.IsCroissant(num),
-		IsDalgona:        c.IsDalgona(num),
-
-		// Provisional WBFT switch, kept apart from the regular forks above.
+		ChainID:           new(big.Int).Set(chainID),
+		IsHomestead:       c.IsHomestead(num),
+		IsEIP150:          c.IsEIP150(num),
+		IsEIP155:          c.IsEIP155(num),
+		IsEIP158:          c.IsEIP158(num),
+		IsByzantium:       c.IsByzantium(num),
+		IsConstantinople:  c.IsConstantinople(num),
+		IsPetersburg:      c.IsPetersburg(num),
+		IsIstanbul:        c.IsIstanbul(num),
+		IsBerlin:          c.IsBerlin(num),
+		IsLondon:          c.IsLondon(num),
+		IsMerge:           isMerge,
+		IsPangyo:          c.IsPangyo(num),
+		IsApplepie:        c.IsApplepie(num),
+		IsBrioche:         c.IsBrioche(num),
+		IsCroissant:       c.IsCroissant(num),
+		IsDalgona:         c.IsDalgona(num),
 		IsProvisionalWBFT: c.IsProvisionalWBFT(num),
 	}
 }
