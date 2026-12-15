@@ -323,16 +323,16 @@ var (
 	//
 	// This configuration is intentionally not using keyed fields to force anyone
 	// adding flags to the config to also have to set these fields.
-	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, new(EthashConfig), nil, nil}
+	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, nil, new(EthashConfig), nil, nil}
 
 	// AllCliqueProtocolChanges contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers into the Clique consensus.
 	//
 	// This configuration is intentionally not using keyed fields to force anyone
 	// adding flags to the config to also have to set these fields.
-	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, nil, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil}
+	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil}
 
-	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, new(EthashConfig), nil, nil}
+	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, nil, nil, new(EthashConfig), nil, nil}
 	TestRules       = TestChainConfig.Rules(new(big.Int), false)
 )
 
@@ -417,7 +417,12 @@ type ChainConfig struct {
 	ApplepieBlock       *big.Int `json:"applepieBlock,omitempty"`       // Applepie switch block (nil = no fork, 0 = already on applepie)
 	BriocheBlock        *big.Int `json:"briocheBlock,omitempty"`        // Brioche switch block (nil = no fork, 0 = already on brioche)
 	CroissantBlock      *big.Int `json:"croissantBlock,omitempty"`      // Croissant switch block: EIP-3651, EIP-3855, EIP-3860 (nil = no fork, 0 = already on croissant)
-	DalgonaBlock        *big.Int `json:"dalgonaBlock,omitempty"`        // Dalgona switch block: go-wemix stops here and go-wbft takes over (nil = no fork, 0 = already on dalgona)
+	DalgonaBlock        *big.Int `json:"dalgonaBlock,omitempty"`        // Dalgona switch block (nil = no fork, 0 = already on dalgona)
+
+	// ProvisionalWBFTBlock is the WBFT consensus switch block: go-wemix stops
+	// here and go-wbft takes over (nil = no fork, 0 = already on provisionalWbft).
+	// Its schedule and fork name are provisional.
+	ProvisionalWBFTBlock *big.Int `json:"provisionalWbftBlock,omitempty"`
 
 	// TerminalTotalDifficulty is the amount of total difficulty reached by
 	// the network that triggers the consensus upgrade.
@@ -513,7 +518,7 @@ func (c *ChainConfig) String() string {
 	default:
 		engine = "unknown"
 	}
-	return fmt.Sprintf("{ChainID: %v Homestead: %v DAO: %v DAOSupport: %v EIP150: %v EIP155: %v EIP158: %v Byzantium: %v Constantinople: %v Petersburg: %v Istanbul: %v, Muir Glacier: %v, Berlin: %v, London: %v, Arrow Glacier: %v, MergeFork: %v, PangyoFork: %v, ApplepieFork: %v, BriocheFork: %v, CroissantFork: %v, DalgonaFork: %v, Terminal TD: %v, BriocheConfig: %v, Engine: %v}",
+	return fmt.Sprintf("{ChainID: %v Homestead: %v DAO: %v DAOSupport: %v EIP150: %v EIP155: %v EIP158: %v Byzantium: %v Constantinople: %v Petersburg: %v Istanbul: %v, Muir Glacier: %v, Berlin: %v, London: %v, Arrow Glacier: %v, MergeFork: %v, PangyoFork: %v, ApplepieFork: %v, BriocheFork: %v, CroissantFork: %v, DalgonaFork: %v, ProvisionalWBFTFork: %v, Terminal TD: %v, BriocheConfig: %v, Engine: %v}",
 		c.ChainID,
 		c.HomesteadBlock,
 		c.DAOForkBlock,
@@ -535,6 +540,7 @@ func (c *ChainConfig) String() string {
 		c.BriocheBlock,
 		c.CroissantBlock,
 		c.DalgonaBlock,
+		c.ProvisionalWBFTBlock,
 		c.TerminalTotalDifficulty,
 		c.Brioche,
 		engine,
@@ -632,10 +638,16 @@ func (c *ChainConfig) IsCroissant(num *big.Int) bool {
 }
 
 // IsDalgona returns whether num is either equal to the Dalgona fork block or greater.
-// Dalgona switches the chain to WBFT consensus, which go-wbft runs; go-wemix
-// neither produces nor accepts blocks from this block on.
 func (c *ChainConfig) IsDalgona(num *big.Int) bool {
 	return isForked(c.DalgonaBlock, num)
+}
+
+// IsProvisionalWBFT returns whether num is either equal to the ProvisionalWBFT fork block or greater.
+// ProvisionalWBFT switches the chain to WBFT consensus, which go-wbft runs; go-wemix
+// neither produces nor accepts blocks from this block on. Its schedule and fork
+// name are provisional.
+func (c *ChainConfig) IsProvisionalWBFT(num *big.Int) bool {
+	return isForked(c.ProvisionalWBFTBlock, num)
 }
 
 // IsTerminalPoWBlock returns whether the given block is the last block of PoW stage.
@@ -698,6 +710,7 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "briocheBlock", block: c.BriocheBlock, optional: true},
 		{name: "croissantBlock", block: c.CroissantBlock, optional: true},
 		{name: "dalgonaBlock", block: c.DalgonaBlock, optional: true},
+		{name: "provisionalWbftBlock", block: c.ProvisionalWBFTBlock, optional: true},
 	} {
 		if lastFork.name != "" {
 			// Next one must be higher number
@@ -788,6 +801,9 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, head *big.Int) *Confi
 	if isForkIncompatible(c.DalgonaBlock, newcfg.DalgonaBlock, head) {
 		return newCompatError("Dalgona fork block", c.DalgonaBlock, newcfg.DalgonaBlock)
 	}
+	if isForkIncompatible(c.ProvisionalWBFTBlock, newcfg.ProvisionalWBFTBlock, head) {
+		return newCompatError("ProvisionalWBFT fork block", c.ProvisionalWBFTBlock, newcfg.ProvisionalWBFTBlock)
+	}
 	return nil
 }
 
@@ -858,6 +874,7 @@ type Rules struct {
 	IsBerlin, IsLondon                                      bool
 	IsMerge                                                 bool
 	IsPangyo, IsApplepie, IsBrioche, IsCroissant, IsDalgona bool
+	IsProvisionalWBFT                                       bool
 }
 
 // Rules ensures c's ChainID is not nil.
@@ -867,22 +884,23 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool) Rules {
 		chainID = new(big.Int)
 	}
 	return Rules{
-		ChainID:          new(big.Int).Set(chainID),
-		IsHomestead:      c.IsHomestead(num),
-		IsEIP150:         c.IsEIP150(num),
-		IsEIP155:         c.IsEIP155(num),
-		IsEIP158:         c.IsEIP158(num),
-		IsByzantium:      c.IsByzantium(num),
-		IsConstantinople: c.IsConstantinople(num),
-		IsPetersburg:     c.IsPetersburg(num),
-		IsIstanbul:       c.IsIstanbul(num),
-		IsBerlin:         c.IsBerlin(num),
-		IsLondon:         c.IsLondon(num),
-		IsMerge:          isMerge,
-		IsPangyo:         c.IsPangyo(num),
-		IsApplepie:       c.IsApplepie(num),
-		IsBrioche:        c.IsBrioche(num),
-		IsCroissant:      c.IsCroissant(num),
-		IsDalgona:        c.IsDalgona(num),
+		ChainID:           new(big.Int).Set(chainID),
+		IsHomestead:       c.IsHomestead(num),
+		IsEIP150:          c.IsEIP150(num),
+		IsEIP155:          c.IsEIP155(num),
+		IsEIP158:          c.IsEIP158(num),
+		IsByzantium:       c.IsByzantium(num),
+		IsConstantinople:  c.IsConstantinople(num),
+		IsPetersburg:      c.IsPetersburg(num),
+		IsIstanbul:        c.IsIstanbul(num),
+		IsBerlin:          c.IsBerlin(num),
+		IsLondon:          c.IsLondon(num),
+		IsMerge:           isMerge,
+		IsPangyo:          c.IsPangyo(num),
+		IsApplepie:        c.IsApplepie(num),
+		IsBrioche:         c.IsBrioche(num),
+		IsCroissant:       c.IsCroissant(num),
+		IsDalgona:         c.IsDalgona(num),
+		IsProvisionalWBFT: c.IsProvisionalWBFT(num),
 	}
 }

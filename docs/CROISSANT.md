@@ -4,10 +4,6 @@ Croissant brings the EVM-level part of Ethereum's Shanghai upgrade to go-wemix.
 This document describes what changes at the fork block, how the fork is
 activated, and where go-wemix deliberately differs from go-ethereum.
 
-Fork names are desserts in alphabetical order of activation: Applepie,
-Brioche, Croissant, Dalgona. The WBFT consensus switch was planned as
-Croissant. It now comes after this fork and is called Dalgona.
-
 ## Scope
 
 Ethereum's Shanghai bundles five EIPs. Croissant adopts the three that change
@@ -51,31 +47,6 @@ The fork block is `ChainConfig.CroissantBlock`, `croissantBlock` in a genesis
 - `nil` (absent): the fork never activates and the EVM is unchanged.
 - `0`: the chain starts on Croissant.
 - `N`: blocks `N` and later run the Croissant rules.
-
-| Network | `croissantBlock` | Expected time (KST) |
-|---------|------------------|---------------------|
-| Mainnet | 134,004,000 | 2027-01-18 11:00:42 |
-| Testnet | 138,903,600 | 2026-12-11 11:00:13 |
-
-The expected times assume one block per second. `dalgonaBlock` stays unset on
-both networks until it is scheduled. go-wbft sets the same Croissant blocks,
-because it re-executes the blocks go-wemix produced. Once a node has passed a
-fork block, moving it is rejected as an incompatible config change.
-
-### Order with Dalgona
-
-go-wemix does not enforce an order between Croissant and Dalgona, as with its
-other forks. go-wemix stops at the Dalgona block, so a Croissant block at or
-after Dalgona never runs in go-wemix. go-wbft, which takes over at Dalgona,
-applies the three EIPs from Dalgona on whether or not Croissant is scheduled.
-
-### Renamed genesis key
-
-Before this fork existed, the WBFT switch used the key `croissantBlock`. It is
-now `dalgonaBlock`, and `croissantBlock` schedules this fork. Unknown keys in
-a genesis `config` are ignored, so a private network genesis written for the
-old meaning still loads, but its `croissantBlock` now activates the EIPs below
-instead of stopping go-wemix. Rename the key to `dalgonaBlock` in such files.
 
 ## Changes at the fork block
 
