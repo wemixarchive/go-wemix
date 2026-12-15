@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -14,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
 	gov "github.com/ethereum/go-ethereum/wemix/bind"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
@@ -90,11 +95,11 @@ func TestBlockStateCallerMatchesEthCall(t *testing.T) {
 	}
 
 	// the simulated backend serves eth_call on the head block only
-	want, err := (&wemixAdmin{bootAccount: owner}).getRewardParams(context.Background(), sim, head.Number)
+	want, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), sim, head.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := (&wemixAdmin{bootAccount: owner}).getRewardParams(context.Background(), newBlockStateCaller(sim.Blockchain(), head, headState), head.Number)
+	got, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), newBlockStateCaller(sim.Blockchain(), head, headState), head.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +124,7 @@ func TestBlockStateCallerRejectsOtherBlock(t *testing.T) {
 	caller := newBlockStateCaller(sim.Blockchain(), head, headState)
 
 	for _, height := range []*big.Int{nil, new(big.Int).Add(head.Number, common.Big1)} {
-		if _, err := (&wemixAdmin{bootAccount: owner}).getRewardParams(context.Background(), caller, height); err == nil {
+		if _, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), caller, height); err == nil {
 			t.Fatalf("height %v: expected an error", height)
 		}
 	}
@@ -140,8 +145,18 @@ func TestCalculateRewardsMatchesEthCall(t *testing.T) {
 	t.Cleanup(func() { admin = prevAdmin })
 	header := &types.Header{ParentHash: parent.Hash(), Number: new(big.Int).Add(parent.Number, common.Big1), Fees: big.NewInt(12345)}
 
-	// expected: reward parameters through eth_call at the parent (head) block
-	rp, err := (&wemixAdmin{bootAccount: owner}).getRewardParams(context.Background(), sim, parent.Number)
+	// expected: reward parameters through the legacy eth_call path (GetGovContractsByOwner)
+	contracts, err := gov.GetGovContractsByOwner(&bind.CallOpts{Context: context.Background(), BlockNumber: parent.Number}, sim, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, err := readRewardParams(context.Background(), &gov.GovCallers{
+		Registry:         &contracts.Registry.RegistryCaller,
+		GovImp:           &contracts.GovImp.GovImpCaller,
+		StakingImp:       &contracts.StakingImp.StakingImpCaller,
+		BallotStorageImp: &contracts.BallotStorageImp.BallotStorageImpCaller,
+		EnvStorageImp:    &contracts.EnvStorageImp.EnvStorageImpCaller,
+	}, parent.Number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +169,7 @@ func TestCalculateRewardsMatchesEthCall(t *testing.T) {
 	}
 
 	var gotCredits []credit
-	got, err := calculateRewards(bc, header, bc.StateCache(), func(a common.Address, v *big.Int) {
+	got, err := calculateRewards(newDalgonaChain(bc, true), header, bc.StateCache(), func(a common.Address, v *big.Int) {
 		gotCredits = append(gotCredits, credit{a, v})
 	})
 	if err != nil {
@@ -169,10 +184,72 @@ func TestCalculateRewardsMatchesEthCall(t *testing.T) {
 }
 
 func TestCalculateRewardsWithoutParent(t *testing.T) {
-	sim, _ := deployGovForTest(t)
+	sim, owner := deployGovForTest(t)
 	bc := sim.Blockchain()
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner}
+	t.Cleanup(func() { admin = prevAdmin })
+
 	header := &types.Header{ParentHash: common.HexToHash("0xdead"), Number: big.NewInt(2), Fees: common.Big0}
-	if _, err := calculateRewards(bc, header, bc.StateCache(), nil); err != wemixminer.ErrNotInitialized {
+	if _, err := calculateRewards(newDalgonaChain(bc, true), header, bc.StateCache(), nil); err != wemixminer.ErrNotInitialized {
 		t.Fatalf("err = %v, want ErrNotInitialized", err)
+	}
+}
+
+// dalgonaChain overrides the chain config so that the Dalgona fork is
+// active from block 0 (active) or not scheduled (!active).
+type dalgonaChain struct {
+	*core.BlockChain
+	cfg *params.ChainConfig
+}
+
+func (c *dalgonaChain) Config() *params.ChainConfig { return c.cfg }
+
+func newDalgonaChain(bc *core.BlockChain, active bool) *dalgonaChain {
+	cfg := *bc.Config()
+	cfg.DalgonaBlock = nil
+	if active {
+		cfg.DalgonaBlock = big.NewInt(0)
+	}
+	return &dalgonaChain{bc, &cfg}
+}
+
+// calculateRewards must query the RPC client (eth_call) before Dalgona and
+// must not touch it from Dalgona on.
+func TestCalculateRewardsDalgonaGate(t *testing.T) {
+	sim, owner := deployGovForTest(t)
+	bc := sim.Blockchain()
+	parent := bc.CurrentBlock().Header()
+	header := &types.Header{ParentHash: parent.Hash(), Number: new(big.Int).Add(parent.Number, common.Big1), Fees: common.Big0}
+
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unavailable"}}`)
+	}))
+	defer srv.Close()
+	cli, err := ethclient.Dial(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner, cli: cli}
+	t.Cleanup(func() { admin = prevAdmin })
+
+	if _, err := calculateRewards(newDalgonaChain(bc, true), header, bc.StateCache(), nil); err != nil {
+		t.Fatalf("post-fork: %v", err)
+	}
+	if n := atomic.LoadInt32(&requests); n != 0 {
+		t.Fatalf("post-fork: %d RPC requests, want 0", n)
+	}
+	if _, err := calculateRewards(newDalgonaChain(bc, false), header, bc.StateCache(), nil); err != wemixminer.ErrNotInitialized {
+		t.Fatalf("pre-fork: err = %v, want ErrNotInitialized", err)
+	}
+	if atomic.LoadInt32(&requests) == 0 {
+		t.Fatal("pre-fork: expected RPC requests")
 	}
 }
