@@ -275,6 +275,14 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 	if wemixminer.IsPoW() && header.Time <= parent.Time {
 		return errOlderBlockTime
 	}
+	// Wemix: from the Dalgona fork on, SPoA rejects a timestamp older than the
+	// parent's. An equal timestamp stays valid, since a producer that is behind
+	// schedule builds several blocks within the same second to catch up.
+	// Earlier blocks keep the old rule because the canonical chain already
+	// holds SPoA blocks older than their parent.
+	if !wemixminer.IsPoW() && chain.Config().IsDalgona(header.Number) && header.Time < parent.Time {
+		return errOlderBlockTime
+	}
 	// Verify the block's difficulty based on its timestamp and parent's difficulty
 	expected := ethash.CalcDifficulty(chain, header.Time, parent)
 
