@@ -276,6 +276,15 @@ func TestGenesisCommitBriocheValidation(t *testing.T) {
 		{name: "zero period", genesis: briocheTestGenesis(big.NewInt(0)), wantErr: true},
 		{name: "negative period", genesis: briocheTestGenesis(big.NewInt(-1)), wantErr: true},
 		{
+			name: "negative block reward",
+			genesis: func() *Genesis {
+				g := briocheTestGenesis(big.NewInt(10))
+				g.Config.Brioche.BlockReward = big.NewInt(-1)
+				return g
+			}(),
+			wantErr: true,
+		},
+		{
 			name: "nil brioche config",
 			genesis: func() *Genesis {
 				g := briocheTestGenesis(nil)

@@ -473,6 +473,29 @@ func TestBriocheConfigValidate(t *testing.T) {
 			config:  &BriocheConfig{HalvingPeriod: big.NewInt(0), HalvingTimes: 10},
 			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
 		},
+		{name: "positive block reward", config: &BriocheConfig{BlockReward: big.NewInt(1e18), HalvingPeriod: big.NewInt(10)}},
+		{name: "zero block reward", config: &BriocheConfig{BlockReward: big.NewInt(0), HalvingPeriod: big.NewInt(10)}},
+		{
+			name: "negative block reward with halving active",
+			config: &BriocheConfig{
+				BlockReward:       big.NewInt(-1),
+				FirstHalvingBlock: big.NewInt(100),
+				HalvingPeriod:     big.NewInt(10),
+				HalvingTimes:      3,
+				HalvingRate:       50,
+			},
+			wantErr: "invalid brioche config: blockReward must not be negative, got -1",
+		},
+		{
+			name:    "negative block reward with nil halving period",
+			config:  &BriocheConfig{BlockReward: big.NewInt(-1000)},
+			wantErr: "invalid brioche config: blockReward must not be negative, got -1000",
+		},
+		{
+			name:    "invalid period is reported before invalid block reward",
+			config:  &BriocheConfig{BlockReward: big.NewInt(-1), HalvingPeriod: big.NewInt(0)},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
+		},
 	}
 
 	for _, tc := range testcases {
