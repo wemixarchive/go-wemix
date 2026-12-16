@@ -795,6 +795,9 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, head *big.Int) *Confi
 	if isForkIncompatible(c.BriocheBlock, newcfg.BriocheBlock, head) {
 		return newCompatError("Brioche fork block", c.BriocheBlock, newcfg.BriocheBlock)
 	}
+	if c.IsBrioche(head) && !briocheConfigEqual(c.Brioche, newcfg.Brioche) {
+		return newCompatError("Brioche config", c.BriocheBlock, newcfg.BriocheBlock)
+	}
 	if isForkIncompatible(c.CroissantBlock, newcfg.CroissantBlock, head) {
 		return newCompatError("Croissant fork block", c.CroissantBlock, newcfg.CroissantBlock)
 	}
@@ -856,6 +859,24 @@ func newCompatError(what string, storedblock, newblock *big.Int) *ConfigCompatEr
 		err.RewindTo = rew.Uint64() - 1
 	}
 	return err
+}
+
+// briocheConfigEqual reports whether two BriocheConfigs hold the same values.
+// A nil config is treated as an empty one because GetBriocheBlockReward gives
+// the same result for both.
+func briocheConfigEqual(a, b *BriocheConfig) bool {
+	if a == nil {
+		a = new(BriocheConfig)
+	}
+	if b == nil {
+		b = new(BriocheConfig)
+	}
+	return configNumEqual(a.BlockReward, b.BlockReward) &&
+		configNumEqual(a.FirstHalvingBlock, b.FirstHalvingBlock) &&
+		configNumEqual(a.HalvingPeriod, b.HalvingPeriod) &&
+		configNumEqual(a.FinishRewardBlock, b.FinishRewardBlock) &&
+		a.HalvingTimes == b.HalvingTimes &&
+		a.HalvingRate == b.HalvingRate
 }
 
 func (err *ConfigCompatError) Error() string {
