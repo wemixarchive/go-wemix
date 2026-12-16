@@ -17,6 +17,7 @@
 package core
 
 import (
+	"errors"
 	"math/big"
 	"reflect"
 	"testing"
@@ -242,4 +243,133 @@ func TestReadWriteGenesisAlloc(t *testing.T) {
 			t.Fatal("Unexpected account")
 		}
 	}
+}
+
+// briocheTestGenesis returns a custom genesis whose Brioche halving period is
+// period. A nil period leaves the halving period unset.
+func briocheTestGenesis(period *big.Int) *Genesis {
+	return &Genesis{
+		Config: &params.ChainConfig{
+			ChainID:      big.NewInt(1),
+			LondonBlock:  big.NewInt(0),
+			BriocheBlock: big.NewInt(0),
+			Brioche: &params.BriocheConfig{
+				FirstHalvingBlock: big.NewInt(0),
+				HalvingPeriod:     period,
+				HalvingTimes:      3,
+				HalvingRate:       50,
+			},
+		},
+		BaseFee: big.NewInt(params.InitialBaseFee),
+		Alloc:   GenesisAlloc{{1}: {Balance: big.NewInt(1)}},
+	}
+}
+
+func TestGenesisCommitBriocheValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		genesis *Genesis
+		wantErr bool
+	}{
+		{name: "positive period", genesis: briocheTestGenesis(big.NewInt(10))},
+		{name: "nil period", genesis: briocheTestGenesis(nil)},
+		{name: "zero period", genesis: briocheTestGenesis(big.NewInt(0)), wantErr: true},
+		{name: "negative period", genesis: briocheTestGenesis(big.NewInt(-1)), wantErr: true},
+		{
+			name: "nil brioche config",
+			genesis: func() *Genesis {
+				g := briocheTestGenesis(nil)
+				g.Config.Brioche = nil
+				return g
+			}(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.genesis.Commit(rawdb.NewMemoryDatabase())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Commit() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSetupGenesisBriocheValidation(t *testing.T) {
+	t.Run("empty database rejects invalid genesis", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+		_, _, err := SetupGenesisBlock(db, briocheTestGenesis(big.NewInt(0)))
+		if err == nil {
+			t.Fatal("expected error for zero halving period")
+		}
+		if hash := rawdb.ReadCanonicalHash(db, 0); hash != (common.Hash{}) {
+			t.Errorf("genesis block was written despite the error: %x", hash)
+		}
+	})
+
+	t.Run("restart with invalid genesis", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+		if _, _, err := SetupGenesisBlock(db, briocheTestGenesis(big.NewInt(10))); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := SetupGenesisBlock(db, briocheTestGenesis(big.NewInt(0)))
+		if err == nil {
+			t.Fatal("expected error for zero halving period")
+		}
+		var compatErr *params.ConfigCompatError
+		if errors.As(err, &compatErr) {
+			t.Errorf("error must not be a ConfigCompatError, which eth.New ignores: %v", err)
+		}
+	})
+
+	// Without a genesis, a private network runs with the config stored in the
+	// database. It has to be validated even though the config chosen before
+	// the swap (AllEthashProtocolChanges) has no halving parameters.
+	t.Run("restart without genesis uses stored config", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			period  *big.Int
+			wantErr bool
+		}{
+			{name: "valid stored config", period: big.NewInt(10)},
+			{name: "zero period in stored config", period: big.NewInt(0), wantErr: true},
+			{name: "negative period in stored config", period: big.NewInt(-1), wantErr: true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				db := rawdb.NewMemoryDatabase()
+				block, err := briocheTestGenesis(big.NewInt(10)).Commit(db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Store the config directly, as a node that ran an unchecked
+				// build would have done.
+				rawdb.WriteChainConfig(db, block.Hash(), briocheTestGenesis(tt.period).Config)
+
+				_, _, err = SetupGenesisBlock(db, nil)
+				if (err != nil) != tt.wantErr {
+					t.Fatalf("SetupGenesisBlock() error = %v, wantErr %v", err, tt.wantErr)
+				}
+				if tt.wantErr {
+					var compatErr *params.ConfigCompatError
+					if errors.As(err, &compatErr) {
+						t.Errorf("error must not be a ConfigCompatError, which eth.New ignores: %v", err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("wemix networks start", func(t *testing.T) {
+		for name, genesis := range map[string]*Genesis{
+			"mainnet": DefaultGenesisBlock(),
+			"testnet": DefaultTestnetGenesisBlock(),
+		} {
+			db := rawdb.NewMemoryDatabase()
+			if _, _, err := SetupGenesisBlock(db, genesis); err != nil {
+				t.Errorf("%s: first start: %v", name, err)
+			}
+			if _, _, err := SetupGenesisBlock(db, nil); err != nil {
+				t.Errorf("%s: restart: %v", name, err)
+			}
+		}
+	})
 }
