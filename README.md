@@ -196,7 +196,7 @@ Wemix hard forks are activated by block number. A private network enables a fork
 | Applepie | `applepieBlock` | 20,476,911 | 26,240,268 | Fee delegation transactions ([docs](docs/FEEDELEGATION.md)) |
 | Brioche | `briocheBlock` | 53,525,500 | 59,414,700 | Block reward halving |
 | Croissant | `croissantBlock` | 134,004,000 | 138,903,600 | EIP-3855, EIP-3860 and EIP-3651 from Ethereum's Shanghai ([docs](docs/CROISSANT.md)) |
-| Dalgona | `dalgonaBlock` | not scheduled | not scheduled | - |
+| Dalgona | `dalgonaBlock` | not scheduled | not scheduled | Bundle of independent fixes. Each change is listed in [docs/DALGONA.md](docs/DALGONA.md) |
 | ProvisionalWBFT | `provisionalWbftBlock` | not scheduled | not scheduled | Switch to WBFT consensus: go-wemix stops, go-wbft takes over. Schedule and fork name are provisional |
 
 `gwemix` rejects headers at and after the ProvisionalWBFT block. Since `wemix/scripts/genesis-template.json` sets `"provisionalWbftBlock": 100`, a private network created from the template has to change or remove that key to run past block 99.
@@ -435,6 +435,7 @@ Governance contract tests are in `wemix/governance-contract/test`.
 | [local-docker-env/README.md](local-docker-env/README.md) | Starting nodes for local tests with Docker |
 | [docs/FEEDELEGATION.md](docs/FEEDELEGATION.md) | Fee delegation transactions (Applepie) |
 | [docs/CROISSANT.md](docs/CROISSANT.md) | Croissant hard fork |
+| [docs/DALGONA.md](docs/DALGONA.md) | Dalgona hard fork |
 | [docs/vrf.md](docs/vrf.md) | VRF usage |
 
 ## License

@@ -812,6 +812,54 @@ func TestTimeItTimestampLowerBound(t *testing.T) {
 	}
 }
 
+// TestTimeItNotOlderThanParentFromDalgona pins the contract between block
+// production and verification from the Dalgona fork on. verifyHeader rejects an
+// SPoA block whose timestamp is older than its parent's, so timeIt must never
+// return one. An equal timestamp is valid and is what a producer that is behind
+// schedule uses to catch up, so the test does not require a strictly newer one.
+func TestTimeItNotOlderThanParentFromDalgona(t *testing.T) {
+	config := new(params.ChainConfig)
+	*config = *ethashChainConfig
+	config.DalgonaBlock = big.NewInt(1) // every block after the genesis is a Dalgona block
+
+	tests := []struct {
+		name         string
+		parentOffset int64 // parent.Time relative to the current time, in seconds
+	}{
+		{name: "parent in the past", parentOffset: -5},
+		{name: "parent at the current time", parentOffset: 0},
+		{name: "parent one second ahead", parentOffset: 1},
+		{name: "parent far ahead (clock drift)", parentOffset: 3600},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db := rawdb.NewMemoryDatabase()
+			engine := ethash.NewFaker()
+			defer engine.Close()
+
+			w, b := newTestWorker(t, config, engine, db, 0)
+			defer w.close()
+
+			// makeHeader sets header.Time = parent.Time() + 10 by default, so subtract that base.
+			target := time.Now().Unix() + tc.parentOffset
+			blocks, _ := core.GenerateChain(config, b.chain.Genesis(), engine, db, 1, func(i int, gen *core.BlockGen) {
+				gen.OffsetTime(target - int64(b.chain.Genesis().Time()) - 10)
+			})
+			if _, err := b.chain.InsertChain(blocks); err != nil {
+				t.Fatalf("failed to insert block: %v", err)
+			}
+
+			parent := w.chain.CurrentBlock()
+			if next := new(big.Int).Add(parent.Number(), common.Big1); !config.IsDalgona(next) {
+				t.Fatalf("block %v should be a Dalgona block", next)
+			}
+			if timestamp, _ := w.timeIt(1000); timestamp < parent.Time() {
+				t.Errorf("timestamp %d is older than parent.Time %d", timestamp, parent.Time())
+			}
+		})
+	}
+}
+
 func TestSkipMiningTokenAcquisitionWhenWorkerStopped(t *testing.T) {
 	oldConsensus := params.ConsensusMethod
 	params.ConsensusMethod = params.ConsensusPoA
