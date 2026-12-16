@@ -367,18 +367,100 @@ func TestSetupGenesisBriocheValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("wemix networks start", func(t *testing.T) {
-		for name, genesis := range map[string]*Genesis{
-			"mainnet": DefaultGenesisBlock(),
-			"testnet": DefaultTestnetGenesisBlock(),
-		} {
-			db := rawdb.NewMemoryDatabase()
-			if _, _, err := SetupGenesisBlock(db, genesis); err != nil {
-				t.Errorf("%s: first start: %v", name, err)
-			}
-			if _, _, err := SetupGenesisBlock(db, nil); err != nil {
-				t.Errorf("%s: restart: %v", name, err)
+	// DefaultGenesisBlock returns the Ethereum mainnet genesis unless the
+	// consensus method is not PoW, so the Wemix networks are only built here
+	// with SPoA. The genesis hashes are checked to make sure the subtests run
+	// against the Wemix networks and not another network.
+	t.Run("wemix networks", func(t *testing.T) {
+		oldMethod := params.ConsensusMethod
+		params.ConsensusMethod = params.ConsensusETCD
+		t.Cleanup(func() { params.ConsensusMethod = oldMethod })
+
+		networks := []struct {
+			name        string
+			genesis     *Genesis
+			genesisHash common.Hash
+			config      *params.ChainConfig // config in the binary
+			// usesBinaryConfig is true if a restart without genesis uses
+			// config instead of the config stored in the database. The
+			// condition is in SetupGenesisBlockWithOverride: only the
+			// Ethereum and Wemix mainnet genesis hashes are excluded from
+			// using the stored config.
+			usesBinaryConfig bool
+		}{
+			{
+				name:             "mainnet",
+				genesis:          DefaultGenesisBlock(),
+				genesisHash:      params.WemixMainnetGenesisHash,
+				config:           params.WemixMainnetChainConfig,
+				usesBinaryConfig: true,
+			},
+			{
+				name:             "testnet",
+				genesis:          DefaultTestnetGenesisBlock(),
+				genesisHash:      params.WemixTestnetGenesisHash,
+				config:           params.WemixTestnetChainConfig,
+				usesBinaryConfig: false,
+			},
+		}
+		for _, n := range networks {
+			if hash := n.genesis.ToBlock(nil).Hash(); hash != n.genesisHash {
+				t.Fatalf("%s: default genesis hash = %x, want %x", n.name, hash, n.genesisHash)
 			}
 		}
+
+		t.Run("start and restart", func(t *testing.T) {
+			for _, n := range networks {
+				db := rawdb.NewMemoryDatabase()
+				if _, _, err := SetupGenesisBlock(db, n.genesis); err != nil {
+					t.Errorf("%s: first start: %v", n.name, err)
+				}
+				if _, _, err := SetupGenesisBlock(db, nil); err != nil {
+					t.Errorf("%s: restart: %v", n.name, err)
+				}
+			}
+		})
+
+		// A restart without genesis ignores the stored config for the Wemix
+		// mainnet hash and replaces it with the one in the binary. For the
+		// testnet hash it uses the stored config, so a zero halving period in
+		// the database must be rejected there.
+		t.Run("restart with zero halving period in stored config", func(t *testing.T) {
+			for _, n := range networks {
+				db := rawdb.NewMemoryDatabase()
+				_, hash, err := SetupGenesisBlock(db, n.genesis)
+				if err != nil {
+					t.Fatalf("%s: first start: %v", n.name, err)
+				}
+				stored := *n.config
+				brioche := *stored.Brioche
+				brioche.HalvingPeriod = big.NewInt(0)
+				stored.Brioche = &brioche
+				rawdb.WriteChainConfig(db, hash, &stored)
+
+				cfg, _, err := SetupGenesisBlock(db, nil)
+				if n.usesBinaryConfig {
+					if err != nil {
+						t.Errorf("%s: restart: %v", n.name, err)
+						continue
+					}
+					want := n.config.Brioche.HalvingPeriod
+					if cfg.Brioche.HalvingPeriod.Cmp(want) != 0 {
+						t.Errorf("%s: halving period in use = %v, want %v", n.name, cfg.Brioche.HalvingPeriod, want)
+					}
+					if got := rawdb.ReadChainConfig(db, hash).Brioche.HalvingPeriod; got.Cmp(want) != 0 {
+						t.Errorf("%s: halving period in database = %v, want %v", n.name, got, want)
+					}
+					continue
+				}
+				if err == nil {
+					t.Errorf("%s: restart with zero halving period in stored config succeeded", n.name)
+				}
+				var compatErr *params.ConfigCompatError
+				if errors.As(err, &compatErr) {
+					t.Errorf("%s: error must not be a ConfigCompatError, which eth.New ignores: %v", n.name, err)
+				}
+			}
+		})
 	})
 }
