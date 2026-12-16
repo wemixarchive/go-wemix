@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
@@ -68,7 +69,7 @@ func TestVerifyBlockSigWithoutAdmin(t *testing.T) {
 
 func TestCalculateRewardsWithoutAdmin(t *testing.T) {
 	withAdmin(t, nil)
-	_, err := calculateRewards(params.TestChainConfig, big.NewInt(1), new(big.Int), nil)
+	_, err := calculateRewards(nil, &types.Header{Number: big.NewInt(1)}, nil, nil)
 	if !errors.Is(err, wemixminer.ErrNotInitialized) {
 		t.Fatalf("err = %v, want %v", err, wemixminer.ErrNotInitialized)
 	}

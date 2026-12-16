@@ -228,7 +228,7 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		config = params.TestChainConfig
 	}
 	blocks, receipts := make(types.Blocks, n), make([]types.Receipts, n)
-	chainreader := &fakeChainReader{config: config}
+	chainreader := &fakeChainReader{config: config, parent: parent, chain: blocks}
 	genblock := func(i int, parent *types.Block, statedb *state.StateDB) (*types.Block, types.Receipts) {
 		b := &BlockGen{i: i, chain: blocks, parent: parent, statedb: statedb, config: config, engine: engine}
 		b.header = makeHeader(chainreader, parent, statedb, b.engine)
@@ -348,6 +348,8 @@ func makeBlockChain(parent *types.Block, n int, engine consensus.Engine, db ethd
 
 type fakeChainReader struct {
 	config *params.ChainConfig
+	parent *types.Block
+	chain  types.Blocks
 }
 
 // Config returns the chain configuration.
@@ -355,9 +357,67 @@ func (cr *fakeChainReader) Config() *params.ChainConfig {
 	return cr.config
 }
 
-func (cr *fakeChainReader) CurrentHeader() *types.Header                            { return nil }
-func (cr *fakeChainReader) GetHeaderByNumber(number uint64) *types.Header           { return nil }
-func (cr *fakeChainReader) GetHeaderByHash(hash common.Hash) *types.Header          { return nil }
-func (cr *fakeChainReader) GetHeader(hash common.Hash, number uint64) *types.Header { return nil }
-func (cr *fakeChainReader) GetBlock(hash common.Hash, number uint64) *types.Block   { return nil }
-func (cr *fakeChainReader) GetTd(hash common.Hash, number uint64) *big.Int          { return nil }
+func (cr *fakeChainReader) blockByNumber(number uint64) *types.Block {
+	if cr.parent == nil {
+		return nil
+	}
+	parentNum := cr.parent.NumberU64()
+	if number == parentNum {
+		return cr.parent
+	}
+	if number < parentNum {
+		return nil
+	}
+	idx := number - parentNum - 1
+	if idx < uint64(len(cr.chain)) {
+		return cr.chain[idx]
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) CurrentHeader() *types.Header {
+	for i := len(cr.chain) - 1; i >= 0; i-- {
+		if cr.chain[i] != nil {
+			return cr.chain[i].Header()
+		}
+	}
+	if cr.parent != nil {
+		return cr.parent.Header()
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) GetHeaderByNumber(number uint64) *types.Header {
+	if b := cr.blockByNumber(number); b != nil {
+		return b.Header()
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) GetHeaderByHash(hash common.Hash) *types.Header {
+	if cr.parent != nil && cr.parent.Hash() == hash {
+		return cr.parent.Header()
+	}
+	for _, b := range cr.chain {
+		if b != nil && b.Hash() == hash {
+			return b.Header()
+		}
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) GetHeader(hash common.Hash, number uint64) *types.Header {
+	if h := cr.GetHeaderByNumber(number); h != nil && h.Hash() == hash {
+		return h
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) GetBlock(hash common.Hash, number uint64) *types.Block {
+	if b := cr.blockByNumber(number); b != nil && b.Hash() == hash {
+		return b
+	}
+	return nil
+}
+
+func (cr *fakeChainReader) GetTd(hash common.Hash, number uint64) *big.Int { return nil }
