@@ -291,6 +291,9 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, genesis *Genesis, override
 	if err := newcfg.CheckConfigForkOrder(); err != nil {
 		return newcfg, common.Hash{}, err
 	}
+	if err := newcfg.Brioche.Validate(); err != nil {
+		return newcfg, common.Hash{}, err
+	}
 	storedcfg := rawdb.ReadChainConfig(db, stored)
 	if storedcfg == nil {
 		log.Warn("Found genesis block without chain config")
@@ -309,6 +312,11 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, genesis *Genesis, override
 		}
 		if overrideTerminalTotalDifficulty != nil {
 			newcfg.TerminalTotalDifficulty = overrideTerminalTotalDifficulty
+		}
+		// newcfg was replaced by the stored config, which the check above did
+		// not see, so validate the halving parameters again.
+		if err := newcfg.Brioche.Validate(); err != nil {
+			return newcfg, common.Hash{}, err
 		}
 	}
 	// Check config compatibility and write the config. Compatibility errors
@@ -402,6 +410,9 @@ func (g *Genesis) Commit(db ethdb.Database) (*types.Block, error) {
 		config = params.AllEthashProtocolChanges
 	}
 	if err := config.CheckConfigForkOrder(); err != nil {
+		return nil, err
+	}
+	if err := config.Brioche.Validate(); err != nil {
 		return nil, err
 	}
 	if config.Clique != nil && len(block.Extra()) < 32+crypto.SignatureLength {

@@ -480,6 +480,31 @@ func (bc *BriocheConfig) calcHalvedReward(baseReward *big.Int, num *big.Int) *bi
 	return reward.Div(reward.Mul(reward, numerator), denominator)
 }
 
+// Validate checks that the parameters can be used for reward calculation. A
+// nil receiver, a nil HalvingPeriod and a nil BlockReward mean the value is not
+// configured and are valid.
+//
+// HalvingPeriod is checked whenever it is set, even if halving is currently
+// inactive (FirstHalvingBlock nil or HalvingTimes 0), so that a later change
+// that activates halving cannot bring in an invalid period. A zero period
+// makes calcHalvedReward divide by zero, and a negative period silently
+// yields a wrong reward.
+//
+// BlockReward must not be negative, since GetBriocheBlockReward would return
+// a negative reward. Zero is allowed.
+func (bc *BriocheConfig) Validate() error {
+	if bc == nil {
+		return nil
+	}
+	if bc.HalvingPeriod != nil && bc.HalvingPeriod.Sign() <= 0 {
+		return fmt.Errorf("invalid brioche config: halvingPeriod must be positive, got %v", bc.HalvingPeriod)
+	}
+	if bc.BlockReward != nil && bc.BlockReward.Sign() < 0 {
+		return fmt.Errorf("invalid brioche config: blockReward must not be negative, got %v", bc.BlockReward)
+	}
+	return nil
+}
+
 func (bc *BriocheConfig) String() string {
 	return fmt.Sprintf("{BlockReward: %v FirstHalvingBlock: %v HalvingPeriod: %v FinishRewardBlock: %v HalvingTimes: %v HalvingRate: %v}",
 		bc.BlockReward,
