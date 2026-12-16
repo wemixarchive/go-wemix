@@ -74,19 +74,3 @@ to the PoW timestamp check and runs after the future timestamp limit.
 `timeIt` in the miner picks a block's timestamp as the larger of the current
 time and the parent's timestamp, so a producer never builds a block that the new
 rule rejects. Production code is not changed for this rule.
-
-### Testing
-
-| Package | What is checked |
-|---------|-----------------|
-| `consensus/ethash` | `verifyHeader` before, at and after the fork block, without a scheduled fork and for PoW, the future timestamp limit on both sides of the fork, and a header batch that crosses the fork block |
-| `miner` | `timeIt` never returns a timestamp older than the parent on a chain with Dalgona active |
-| `core` | whole chains through `InsertChain`: an older block before the fork is imported, an older block at or after the fork block is rejected, equal timestamps are accepted |
-| `params` | block-number gating, `Rules` propagation, compatibility check |
-
-Run them with:
-
-```sh
-go test -run 'TestVerifyHeaderSPoA|TestVerifyHeadersSPoA|TestTimeIt|TestInsertChainSPoATimestamp|Dalgona' \
-  ./consensus/ethash/ ./miner/ ./core/ ./params/
-```
