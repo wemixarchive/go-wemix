@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum"
@@ -18,14 +17,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 )
 
-// same gas as eth_call when no gas cap is configured
-const stateCallGas = uint64(math.MaxUint64 / 2)
-
 // ErrStateRead reports a local database read failure during a parent-state call.
 var ErrStateRead = errors.New("state read error")
 
 // blockStateCaller runs contract calls against the state of a fixed block,
-// configured like eth_call at that block.
+// capping each call's gas at header.GasLimit (the parent header's gas limit).
 type blockStateCaller struct {
 	header *types.Header
 	state  *state.StateDB
@@ -95,7 +91,10 @@ func (c *blockStateCaller) CallContract(_ context.Context, call ethereum.CallMsg
 	if call.To == nil {
 		return nil, errors.New("missing contract address")
 	}
-	ret, _, err := c.evm.StaticCall(vm.AccountRef(call.From), *call.To, call.Data, stateCallGas)
+	if c.header.GasLimit == 0 {
+		return nil, vm.ErrOutOfGas
+	}
+	ret, _, err := c.evm.StaticCall(vm.AccountRef(call.From), *call.To, call.Data, c.header.GasLimit)
 	if stateErr := c.state.Error(); stateErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrStateRead, stateErr)
 	}

@@ -146,6 +146,96 @@ func TestBlockStateCallerRejectsOtherBlock(t *testing.T) {
 	}
 }
 
+type gasLimitParentChain struct {
+	*dalgonaChain
+	parent *types.Header
+}
+
+func (c *gasLimitParentChain) GetHeader(hash common.Hash, number uint64) *types.Header {
+	if number == c.parent.Number.Uint64() && hash == c.parent.Hash() {
+		return c.parent
+	}
+	return c.dalgonaChain.GetHeader(hash, number)
+}
+
+func TestBlockStateCallerGasLimit(t *testing.T) {
+	sim, owner := deployGovForTest(t)
+	bc := sim.Blockchain()
+	head := bc.CurrentBlock().Header()
+
+	t.Run("call exceeding parent gas limit returns ErrOutOfGas", func(t *testing.T) {
+		tightParent := types.CopyHeader(head)
+		tightParent.GasLimit = 100
+		st, err := bc.StateAt(head.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tightCaller := newBlockStateCaller(bc, tightParent, st)
+		opts := &bind.CallOpts{Context: context.Background(), BlockNumber: tightParent.Number}
+		_, err = gov.GetRegistryByAddress(opts, tightCaller, crypto.CreateAddress(owner, 0))
+		if !errors.Is(err, vm.ErrOutOfGas) {
+			t.Fatalf("err = %v, want ErrOutOfGas", err)
+		}
+	})
+
+	t.Run("zero gas limit fails immediately", func(t *testing.T) {
+		zeroParent := types.CopyHeader(head)
+		zeroParent.GasLimit = 0
+		st, err := bc.StateAt(head.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zeroCaller := newBlockStateCaller(bc, zeroParent, st)
+		to := crypto.CreateAddress(owner, 0)
+		if _, err := zeroCaller.CallContract(context.Background(), ethereum.CallMsg{To: &to}, zeroParent.Number); !errors.Is(err, vm.ErrOutOfGas) {
+			t.Fatalf("err = %v, want ErrOutOfGas", err)
+		}
+	})
+
+	t.Run("gas limit is independent per call", func(t *testing.T) {
+		st, err := bc.StateAt(head.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Deploy a contract that executes INVALID (0xfe), which consumes all gas
+		// passed to a single StaticCall.
+		badAddr := common.HexToAddress("0xbad0")
+		st.SetCode(badAddr, []byte{byte(vm.INVALID)})
+
+		caller := newBlockStateCaller(bc, head, st)
+		if _, err := caller.CallContract(context.Background(), ethereum.CallMsg{To: &badAddr}, head.Number); err == nil {
+			t.Fatal("expected INVALID contract call to fail")
+		}
+		// Subsequent governance lookup on the same caller must still get the full
+		// parent.GasLimit and succeed.
+		if _, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), caller, head.Number); err != nil {
+			t.Fatalf("subsequent lookup failed after INVALID call: %v", err)
+		}
+	})
+
+	t.Run("calculateRewards falls back to ErrNotInitialized on out of gas", func(t *testing.T) {
+		prevAdmin := admin
+		admin = &wemixAdmin{bootAccount: owner}
+		t.Cleanup(func() { admin = prevAdmin })
+
+		tightParent := types.CopyHeader(head)
+		tightParent.GasLimit = 100
+		chain := &gasLimitParentChain{dalgonaChain: newDalgonaChain(bc, true), parent: tightParent}
+		header := &types.Header{
+			ParentHash: tightParent.Hash(),
+			Number:     new(big.Int).Add(tightParent.Number, common.Big1),
+			Fees:       big.NewInt(100),
+		}
+		_, err := calculateRewards(chain, header, bc.StateCache(), nil)
+		if !errors.Is(err, wemixminer.ErrNotInitialized) {
+			t.Fatalf("err = %v, want ErrNotInitialized", err)
+		}
+		if errors.Is(err, ErrStateRead) {
+			t.Fatalf("err = %v, must not match ErrStateRead", err)
+		}
+	})
+}
+
 type credit struct {
 	addr common.Address
 	amt  *big.Int
