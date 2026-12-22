@@ -21,17 +21,8 @@ import (
 )
 
 func TestRemoteTxRejectedWhenUnmineableAtMinBaseFee(t *testing.T) {
-	// No t.Parallel(): this test flips the package global params.DropUnderPriced,
-	// so it must run in the sequential phase and restore it before the parallel
-	// tests start.
 	pool, _ := setupTxPoolWithConfig(eip1559Config)
 	defer pool.Stop()
-
-	// The effectiveGasTip gate is governed by params.DropUnderPriced, which the
-	// test init turns off. Turn it on for this case and restore it.
-	prev := params.DropUnderPriced
-	params.DropUnderPriced = true
-	defer func() { params.DropUnderPriced = prev }()
 
 	pool.SetGasPrice(big.NewInt(100)) // pool.gasPrice = maxPriorityFeePerGas
 
@@ -61,15 +52,10 @@ func TestRemoteTxRejectedWhenUnmineableAtMinBaseFee(t *testing.T) {
 // legacy tx priced exactly at pool.gasPrice is mineable and must still enter on
 // the remote path. The minimum-baseFee gate must not apply here.
 func TestRemoteLegacyTxAcceptedAtPoolPriceBeforeLondon(t *testing.T) {
-	// No t.Parallel(): flips params.DropUnderPriced, see the test above.
 	preLondon := *params.TestChainConfig
 	preLondon.LondonBlock = nil
 	pool, _ := setupTxPoolWithConfig(&preLondon)
 	defer pool.Stop()
-
-	prev := params.DropUnderPriced
-	params.DropUnderPriced = true
-	defer func() { params.DropUnderPriced = prev }()
 
 	pool.SetGasPrice(big.NewInt(100))
 

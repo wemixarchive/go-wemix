@@ -654,7 +654,7 @@ func (pool *TxPool) local() map[common.Address]types.Transactions {
 // the pool would reject at entry is never kept after the threshold rises.
 // The caller must hold pool.mu.
 func (pool *TxPool) remoteTipBaseFee() *big.Int {
-	if !pool.eip1559 || !params.DropUnderPriced {
+	if !pool.eip1559 {
 		return nil
 	}
 	return big.NewInt(params.MinBaseFee)
@@ -719,22 +719,19 @@ func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
 	if !local && tx.GasTipCapIntCmp(pool.gasPrice) < 0 {
 		return ErrUnderpriced
 	}
-	// Wemix: effectiveGasTip is a correctness check, not a local-only courtesy.
-	// --txpool.nolocals routes RPC tx through the remote path, which otherwise
-	// skips it, so a tx that can never be mined sits pending forever. baseFee
-	// varies per block, so gate remote entry on the minimum possible baseFee
+	// Wemix: the miner skips a remote tx whose effectiveGasTip is below
+	// pool.gasPrice, so a remote tx that passes the GasTipCap check above but
+	// falls short on effectiveGasTip would sit pending forever. baseFee varies
+	// per block, so gate remote entry on the minimum possible baseFee
 	// (CalcBaseFee floors it at params.MinBaseFee): if effectiveGasTip falls
 	// short even there, the tx is un-mineable at any baseFee. Before London
 	// there is no baseFee and the miner compares the tip alone, so the gate
-	// only applies once EIP-1559 is active.
+	// only applies once EIP-1559 is active. Locals are exempt here as they are
+	// in Pending, which lets the miner include them below pool.gasPrice.
 	if !local {
 		if baseFee := pool.remoteTipBaseFee(); baseFee != nil && tx.EffectiveGasTipIntCmp(pool.gasPrice, baseFee) < 0 {
 			return ErrUnderpriced
 		}
-	}
-	// Wemix: drop transactions if given fees are less than maxPriorityFeePerGas + baseFee
-	if local && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, pool.priced.urgent.baseFee) < 0 {
-		return ErrUnderpriced
 	}
 	// Ensure the transaction adheres to nonce ordering
 	if pool.currentState.GetNonce(from) > tx.Nonce() {
