@@ -4,25 +4,35 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind/backends"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/ethdb/memorydb"
 	"github.com/ethereum/go-ethereum/params"
 	gov "github.com/ethereum/go-ethereum/wemix/bind"
+	"github.com/ethereum/go-ethereum/wemix/metclient"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
 )
 
@@ -126,8 +136,12 @@ func TestBlockStateCallerRejectsOtherBlock(t *testing.T) {
 	caller := newBlockStateCaller(sim.Blockchain(), head, headState)
 
 	for _, height := range []*big.Int{nil, new(big.Int).Add(head.Number, common.Big1)} {
-		if _, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), caller, height); err == nil {
+		_, err := (&wemixAdmin{bootAccount: owner}).getRewardParamsFromCaller(context.Background(), caller, height)
+		if err == nil {
 			t.Fatalf("height %v: expected an error", height)
+		}
+		if errors.Is(err, ErrStateRead) {
+			t.Fatalf("height %v: block mismatch err = %v, must not match ErrStateRead", height, err)
 		}
 	}
 }
@@ -193,9 +207,318 @@ func TestCalculateRewardsWithoutParent(t *testing.T) {
 	admin = &wemixAdmin{bootAccount: owner}
 	t.Cleanup(func() { admin = prevAdmin })
 
-	header := &types.Header{ParentHash: common.HexToHash("0xdead"), Number: big.NewInt(2), Fees: common.Big0}
-	if _, err := calculateRewards(newDalgonaChain(bc, true), header, bc.StateCache(), nil); err != wemixminer.ErrNotInitialized {
+	t.Run("missing parent header", func(t *testing.T) {
+		header := &types.Header{ParentHash: common.HexToHash("0xdead"), Number: big.NewInt(2), Fees: common.Big0}
+		_, err := calculateRewards(newDalgonaChain(bc, true), header, bc.StateCache(), nil)
+		if !errors.Is(err, consensus.ErrUnknownAncestor) {
+			t.Fatalf("err = %v, want ErrUnknownAncestor", err)
+		}
+		if errors.Is(err, ErrStateRead) || errors.Is(err, wemixminer.ErrNotInitialized) {
+			t.Fatalf("err = %v, must not match ErrStateRead or ErrNotInitialized", err)
+		}
+	})
+
+	t.Run("missing parent state root", func(t *testing.T) {
+		parent := bc.CurrentBlock().Header()
+		header := &types.Header{ParentHash: parent.Hash(), Number: new(big.Int).Add(parent.Number, common.Big1), Fees: common.Big0}
+		emptyDB := state.NewDatabase(rawdb.NewMemoryDatabase())
+		_, err := calculateRewards(newDalgonaChain(bc, true), header, emptyDB, nil)
+		if err == nil || errors.Is(err, wemixminer.ErrNotInitialized) {
+			t.Fatalf("err = %v, want non-fallback trie open error", err)
+		}
+	})
+}
+
+func cloneDiskDB(t *testing.T, src ethdb.KeyValueStore) ethdb.Database {
+	t.Helper()
+	dst := rawdb.NewMemoryDatabase()
+	it := src.NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		if err := dst.Put(common.CopyBytes(it.Key()), common.CopyBytes(it.Value())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := it.Error(); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+// deleteAccountTrieNode removes one non-root account trie node on the lookup
+// path to addr so opening the state root succeeds while reading addr fails.
+func deleteAccountTrieNode(t *testing.T, disk ethdb.Database, root common.Hash, addr common.Address) ([]byte, []byte) {
+	t.Helper()
+	tr, err := state.NewDatabase(disk).OpenTrie(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := memorydb.New()
+	if err := tr.Prove(crypto.Keccak256(addr.Bytes()), 0, proof); err != nil {
+		t.Fatal(err)
+	}
+	it := proof.NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		if common.BytesToHash(it.Key()) == root {
+			continue
+		}
+		k := common.CopyBytes(it.Key())
+		v := common.CopyBytes(it.Value())
+		if err := disk.Delete(k); err != nil {
+			t.Fatal(err)
+		}
+		return k, v
+	}
+	t.Fatal("no non-root account trie node found for address")
+	return nil, nil
+}
+
+type faultCaller struct {
+	inner     *blockStateCaller
+	failMatch []byte
+	calls     int
+	stateErr  error
+}
+
+func (f *faultCaller) CodeAt(ctx context.Context, contract common.Address, blockNumber *big.Int) ([]byte, error) {
+	f.calls++
+	return f.inner.CodeAt(ctx, contract, blockNumber)
+}
+
+func (f *faultCaller) CallContract(ctx context.Context, call ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
+	f.calls++
+	if len(f.failMatch) > 0 && bytes.Contains(call.Data, f.failMatch) {
+		f.stateErr = errors.New("injected state read error")
+		return nil, fmt.Errorf("%w: %v", ErrStateRead, f.stateErr)
+	}
+	return f.inner.CallContract(ctx, call, blockNumber)
+}
+
+func TestCalculateRewardsStateReadErrorAndEarlyAbort(t *testing.T) {
+	sim, owner := deployGovForTest(t)
+	bc := sim.Blockchain()
+	parent := bc.CurrentBlock().Header()
+	if err := bc.StateCache().TrieDB().Commit(parent.Root, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	srcDisk, ok := bc.StateCache().TrieDB().DiskDB().(ethdb.Database)
+	if !ok {
+		t.Fatal("expected ethdb.Database behind StateCache")
+	}
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner}
+	t.Cleanup(func() { admin = prevAdmin })
+
+	t.Run("account trie read failure returns ErrStateRead", func(t *testing.T) {
+		brokenDisk := cloneDiskDB(t, srcDisk)
+		registryAddr := crypto.CreateAddress(owner, 0)
+		deleteAccountTrieNode(t, brokenDisk, parent.Root, registryAddr)
+
+		header := &types.Header{ParentHash: parent.Hash(), Number: new(big.Int).Add(parent.Number, common.Big1), Fees: big.NewInt(100)}
+		_, err := calculateRewards(newDalgonaChain(bc, true), header, state.NewDatabase(brokenDisk), nil)
+		if !errors.Is(err, ErrStateRead) {
+			t.Fatalf("err = %v, want ErrStateRead", err)
+		}
+		if errors.Is(err, wemixminer.ErrNotInitialized) {
+			t.Fatalf("err = %v, must not match ErrNotInitialized", err)
+		}
+	})
+
+	t.Run("feeCollector lookup aborts immediately on ErrStateRead", func(t *testing.T) {
+		parentState, err := bc.StateAt(parent.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseCaller := newBlockStateCaller(bc, parent, parentState)
+		domainBytes := metclient.ToBytes32(gov.DOMAIN_FeeCollector)
+		fc := &faultCaller{inner: baseCaller, failMatch: domainBytes[:]}
+
+		_, err = admin.getRewardParamsFromCaller(context.Background(), fc, parent.Number)
+		if !errors.Is(err, ErrStateRead) {
+			t.Fatalf("err = %v, want ErrStateRead", err)
+		}
+		if !strings.Contains(err.Error(), gov.DOMAIN_FeeCollector) {
+			t.Fatalf("err = %v, want domain %q in error message", err, gov.DOMAIN_FeeCollector)
+		}
+		if fc.stateErr == nil {
+			t.Fatal("expected faultCaller to trigger on FeeCollector lookup")
+		}
+		callsAtAbort := fc.calls
+		// Verify that subsequent calls (GetBlocksPer, GetMemberLength, member queries) were skipped:
+		// a full run makes at least 4 more calls after FeeCollector.
+		fullState, err := bc.StateAt(parent.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullCounter := &faultCaller{inner: newBlockStateCaller(bc, parent, fullState), failMatch: []byte("never-match-32-byte-domain-token!!")}
+		if _, err := admin.getRewardParamsFromCaller(context.Background(), fullCounter, parent.Number); err != nil {
+			t.Fatal(err)
+		}
+		if fullCounter.calls <= callsAtAbort {
+			t.Fatalf("full calls (%d) <= aborted calls (%d); expected trailing calls to be skipped", fullCounter.calls, callsAtAbort)
+		}
+	})
+}
+
+func TestCalculateRewardsWithoutGovernanceFallback(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	owner := crypto.PubkeyToAddress(key.PublicKey)
+	coinbase := common.HexToAddress("0xbeef")
+	funds := new(big.Int).Mul(big.NewInt(1e6), big.NewInt(params.Ether))
+
+	cfg := *params.AllEthashProtocolChanges
+	cfg.DalgonaBlock = big.NewInt(0)
+
+	db := rawdb.NewMemoryDatabase()
+	gspec := &core.Genesis{
+		Config: &cfg,
+		Alloc:  core.GenesisAlloc{owner: {Balance: funds}},
+	}
+	genesis := gspec.MustCommit(db)
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner}
+	t.Cleanup(func() { admin = prevAdmin })
+
+	prevConsensus := params.ConsensusMethod
+	params.ConsensusMethod = params.ConsensusPoA
+	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
+
+	prevSign := wemixminer.SignBlockFunc
+	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+		return coinbase, nil, nil
+	}
+	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })
+
+	prevVerify := wemixminer.VerifyBlockSigFunc
+	wemixminer.VerifyBlockSigFunc = func(height *big.Int, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
+		return true
+	}
+	t.Cleanup(func() { wemixminer.VerifyBlockSigFunc = prevVerify })
+
+	prevBuildParams := wemixminer.GetBlockBuildParametersFunc
+	wemixminer.GetBlockBuildParametersFunc = nil
+	t.Cleanup(func() { wemixminer.GetBlockBuildParametersFunc = prevBuildParams })
+
+	bc, err := core.NewBlockChain(db, nil, &cfg, ethash.NewFaker(), vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bc.Stop()
+
+	header := &types.Header{ParentHash: genesis.Hash(), Number: big.NewInt(1), Fees: big.NewInt(500)}
+	if _, err := calculateRewards(bc, header, bc.StateCache(), nil); !errors.Is(err, wemixminer.ErrNotInitialized) {
 		t.Fatalf("err = %v, want ErrNotInitialized", err)
+	}
+
+	signer := types.LatestSigner(&cfg)
+	tip := big.NewInt(1_000_000_000)
+	blocks, _ := core.GenerateChain(&cfg, genesis, ethash.NewFaker(), db, 1, func(_ int, gen *core.BlockGen) {
+		gen.SetCoinbase(coinbase)
+		feeCap := new(big.Int).Add(gen.BaseFee(), tip)
+		tx := types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+			ChainID:   cfg.ChainID,
+			Nonce:     0,
+			GasTipCap: tip,
+			GasFeeCap: feeCap,
+			Gas:       params.TxGas,
+			To:        &owner,
+			Value:     common.Big0,
+		})
+		gen.AddTx(tx)
+	})
+	if _, err := bc.InsertChain(blocks); err != nil {
+		t.Fatalf("InsertChain: %v", err)
+	}
+	statedb, err := bc.StateAt(bc.CurrentBlock().Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFees := new(big.Int).Mul(tip, big.NewInt(int64(params.TxGas)))
+	if got := statedb.GetBalance(coinbase); got.Cmp(wantFees) != 0 {
+		t.Fatalf("coinbase balance = %v, want fees-only %v", got, wantFees)
+	}
+}
+
+func TestInsertChainParentStateReadError(t *testing.T) {
+	sim, owner := deployGovForTest(t)
+	bc := sim.Blockchain()
+	parent := bc.CurrentBlock()
+	if err := bc.StateCache().TrieDB().Commit(parent.Root(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	srcDisk, ok := bc.StateCache().TrieDB().DiskDB().(ethdb.Database)
+	if !ok {
+		t.Fatal("expected ethdb.Database behind StateCache")
+	}
+
+	prevAdmin := admin
+	admin = &wemixAdmin{bootAccount: owner}
+	t.Cleanup(func() { admin = prevAdmin })
+
+	prevConsensus := params.ConsensusMethod
+	params.ConsensusMethod = params.ConsensusPoA
+	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
+
+	prevSign := wemixminer.SignBlockFunc
+	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+		return owner, nil, nil
+	}
+	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })
+
+	prevVerify := wemixminer.VerifyBlockSigFunc
+	wemixminer.VerifyBlockSigFunc = func(height *big.Int, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
+		return true
+	}
+	t.Cleanup(func() { wemixminer.VerifyBlockSigFunc = prevVerify })
+
+	prevBuildParams := wemixminer.GetBlockBuildParametersFunc
+	wemixminer.GetBlockBuildParametersFunc = nil
+	t.Cleanup(func() { wemixminer.GetBlockBuildParametersFunc = prevBuildParams })
+
+	cfg := *bc.Config()
+	cfg.DalgonaBlock = new(big.Int).Add(parent.Number(), common.Big1)
+
+	blocks, _ := core.GenerateChain(&cfg, parent, ethash.NewFaker(), cloneDiskDB(t, srcDisk), 1, nil)
+
+	// Corrupt a trie node for the Registry account in the verifier's disk DB.
+	verifyDisk := cloneDiskDB(t, srcDisk)
+	registryAddr := crypto.CreateAddress(owner, 0)
+	deletedKey, deletedVal := deleteAccountTrieNode(t, verifyDisk, parent.Root(), registryAddr)
+
+	cacheCfg := &core.CacheConfig{TrieDirtyDisabled: true}
+	brokenChain, err := core.NewBlockChain(verifyDisk, cacheCfg, &cfg, ethash.NewFaker(), vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = brokenChain.InsertChain(blocks)
+	if !errors.Is(err, ErrStateRead) {
+		brokenChain.Stop()
+		t.Fatalf("InsertChain with corrupted parent state: err = %v, want ErrStateRead", err)
+	}
+	if got := brokenChain.CurrentBlock().Hash(); got != parent.Hash() {
+		brokenChain.Stop()
+		t.Fatalf("head moved on failed import: got %v, want %v", got, parent.Hash())
+	}
+	brokenChain.Stop()
+
+	// Restore the missing trie node and confirm the exact same block imports cleanly.
+	if err := verifyDisk.Put(deletedKey, deletedVal); err != nil {
+		t.Fatal(err)
+	}
+	healthyChain, err := core.NewBlockChain(verifyDisk, cacheCfg, &cfg, ethash.NewFaker(), vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer healthyChain.Stop()
+
+	if _, err := healthyChain.InsertChain(blocks); err != nil {
+		t.Fatalf("InsertChain after restoring state: %v", err)
+	}
+	if got, want := healthyChain.CurrentBlock().Root(), blocks[0].Root(); got != want {
+		t.Fatalf("imported state root = %v, want %v", got, want)
 	}
 }
 

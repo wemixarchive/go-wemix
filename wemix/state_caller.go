@@ -21,6 +21,9 @@ import (
 // same gas as eth_call when no gas cap is configured
 const stateCallGas = uint64(math.MaxUint64 / 2)
 
+// ErrStateRead reports a local database read failure during a parent-state call.
+var ErrStateRead = errors.New("state read error")
+
 // blockStateCaller runs contract calls against the state of a fixed block,
 // configured like eth_call at that block.
 type blockStateCaller struct {
@@ -78,7 +81,11 @@ func (c *blockStateCaller) CodeAt(_ context.Context, contract common.Address, bl
 	if err := c.checkBlock(blockNumber); err != nil {
 		return nil, err
 	}
-	return c.state.GetCode(contract), nil
+	code := c.state.GetCode(contract)
+	if err := c.state.Error(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStateRead, err)
+	}
+	return code, nil
 }
 
 func (c *blockStateCaller) CallContract(_ context.Context, call ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
@@ -89,5 +96,8 @@ func (c *blockStateCaller) CallContract(_ context.Context, call ethereum.CallMsg
 		return nil, errors.New("missing contract address")
 	}
 	ret, _, err := c.evm.StaticCall(vm.AccountRef(call.From), *call.To, call.Data, stateCallGas)
+	if stateErr := c.state.Error(); stateErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStateRead, stateErr)
+	}
 	return ret, err
 }

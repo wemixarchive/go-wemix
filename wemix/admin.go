@@ -380,6 +380,9 @@ func readRewardParams(ctx context.Context, contracts *gov.GovCallers, height *bi
 
 	feeCollector, err := contracts.Registry.GetContractAddress(opts, metclient.ToBytes32(gov.DOMAIN_FeeCollector))
 	if err != nil {
+		if errors.Is(err, ErrStateRead) {
+			return nil, errors.Wrap(err, gov.DOMAIN_FeeCollector)
+		}
 		rp.feeCollector = nil
 	} else {
 		rp.feeCollector = &feeCollector
@@ -963,10 +966,17 @@ func calculateRewards(chain consensus.ChainHeaderReader, header *types.Header, d
 func calculateRewardsFromParent(chain consensus.ChainHeaderReader, header *types.Header, db state.Database, addBalance func(common.Address, *big.Int)) ([]byte, error) {
 	caller, err := newBlockStateCallerAtParent(chain, header, db)
 	if err != nil {
-		return nil, wemixminer.ErrNotInitialized
+		return nil, err
 	}
 
 	rp, err := admin.getRewardParamsFromCaller(context.Background(), caller, caller.header.Number)
+	if errors.Is(err, ErrStateRead) {
+		return nil, err
+	}
+	// Catch state read errors swallowed by inner lookups such as GetRegistryByOwner.
+	if stateErr := caller.state.Error(); stateErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStateRead, stateErr)
+	}
 	if err != nil {
 		// all goes to the coinbase
 		return nil, wemixminer.ErrNotInitialized
