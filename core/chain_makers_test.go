@@ -19,7 +19,9 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -97,4 +99,53 @@ func ExampleGenerateChain() {
 	// balance of addr1: 989000
 	// balance of addr2: 10000
 	// balance of addr3: 19687500000000001000
+}
+
+func TestFakeChainReader(t *testing.T) {
+	parent := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(10)})
+	b1 := types.NewBlockWithHeader(&types.Header{ParentHash: parent.Hash(), Number: big.NewInt(11)})
+	b2 := types.NewBlockWithHeader(&types.Header{ParentHash: b1.Hash(), Number: big.NewInt(12)})
+
+	// empty reader (parent == nil) must not panic
+	empty := &fakeChainReader{config: params.TestChainConfig}
+	if empty.CurrentHeader() != nil || empty.GetHeaderByNumber(10) != nil || empty.GetHeaderByHash(parent.Hash()) != nil || empty.GetHeader(parent.Hash(), 10) != nil || empty.GetBlock(parent.Hash(), 10) != nil {
+		t.Fatal("expected nil results on empty fakeChainReader")
+	}
+
+	chain := make(types.Blocks, 3)
+	cr := &fakeChainReader{config: params.TestChainConfig, parent: parent, chain: chain}
+	if got := cr.CurrentHeader(); got == nil || got.Hash() != parent.Hash() {
+		t.Fatalf("CurrentHeader before generation = %v, want parent", got)
+	}
+
+	chain[0] = b1
+	chain[1] = b2 // chain[2] remains nil (not yet generated)
+
+	if got := cr.CurrentHeader(); got == nil || got.Hash() != b2.Hash() {
+		t.Fatalf("CurrentHeader = %v, want b2", got)
+	}
+	for _, want := range []*types.Block{parent, b1, b2} {
+		num := want.NumberU64()
+		if h := cr.GetHeaderByNumber(num); h == nil || h.Hash() != want.Hash() {
+			t.Fatalf("GetHeaderByNumber(%d) = %v, want %x", num, h, want.Hash())
+		}
+		if h := cr.GetHeaderByHash(want.Hash()); h == nil || h.Hash() != want.Hash() {
+			t.Fatalf("GetHeaderByHash(%x) = %v, want match", want.Hash(), h)
+		}
+		if h := cr.GetHeader(want.Hash(), num); h == nil || h.Hash() != want.Hash() {
+			t.Fatalf("GetHeader(%x, %d) = %v, want match", want.Hash(), num, h)
+		}
+		if b := cr.GetBlock(want.Hash(), num); b == nil || b.Hash() != want.Hash() {
+			t.Fatalf("GetBlock(%x, %d) = %v, want match", want.Hash(), num, b)
+		}
+	}
+
+	// out-of-range, ungenerated slot, and hash mismatch must return nil
+	wrongHash := common.HexToHash("0xdead")
+	if cr.GetHeaderByNumber(9) != nil || cr.GetHeaderByNumber(13) != nil || cr.GetHeaderByNumber(99) != nil {
+		t.Fatal("expected nil for out-of-range or ungenerated block numbers")
+	}
+	if cr.GetHeader(wrongHash, 11) != nil || cr.GetBlock(wrongHash, 11) != nil || cr.GetHeaderByHash(wrongHash) != nil {
+		t.Fatal("expected nil for mismatched hash")
+	}
 }
