@@ -38,12 +38,6 @@ func runPruneCases(t *testing.T, config *params.ChainConfig, cases []pruneCase) 
 	pool, _ := setupTxPoolWithConfig(config)
 	defer pool.Stop()
 
-	// The remote gate is governed by params.DropUnderPriced, which the test init
-	// turns off. Turn it on for this case and restore it.
-	prev := params.DropUnderPriced
-	params.DropUnderPriced = true
-	defer func() { params.DropUnderPriced = prev }()
-
 	pool.SetGasPrice(big.NewInt(pruneTestOldTip))
 
 	fund := new(big.Int).Mul(big.NewInt(1e18), big.NewInt(1e6))
@@ -71,7 +65,6 @@ func runPruneCases(t *testing.T, config *params.ChainConfig, cases []pruneCase) 
 }
 
 func TestSetGasPricePrunesRemotesUnmineableAtMinBaseFee(t *testing.T) {
-	// No t.Parallel(): flips the package global params.DropUnderPriced.
 	runPruneCases(t, eip1559Config, []pruneCase{
 		{
 			name: "dynamic fee tip == feeCap == new tip",
@@ -114,7 +107,6 @@ func TestSetGasPricePrunesRemotesUnmineableAtMinBaseFee(t *testing.T) {
 // Before London there is no baseFee and the miner compares the tip alone, so a
 // legacy tx priced exactly at the new tip is still mineable and must stay.
 func TestSetGasPriceKeepsTipOnlyMineableBeforeLondon(t *testing.T) {
-	// No t.Parallel(): flips the package global params.DropUnderPriced.
 	preLondon := *params.TestChainConfig
 	preLondon.LondonBlock = nil
 	runPruneCases(t, &preLondon, []pruneCase{

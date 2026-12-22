@@ -489,7 +489,7 @@ func (pool *TxPool) SetGasPrice(price *big.Int) {
 		// pool.priced is sorted by GasFeeCap, so we have to iterate through pool.all instead.
 		// Wemix: prune by the same criterion remote entry uses, so a tx that the
 		// new threshold would reject at entry does not stay in the pool.
-		drop := pool.all.RemotesBelowTip(price, pool.remoteTipBaseFee())
+		drop := pool.all.RemotesBelowTip(price, pool.minBaseFee())
 		for _, tx := range drop {
 			pool.removeTx(tx.Hash(), false)
 		}
@@ -648,13 +648,13 @@ func (pool *TxPool) local() map[common.Address]types.Transactions {
 	return txs
 }
 
-// remoteTipBaseFee returns the baseFee at which a remote transaction's
-// effectiveGasTip must reach pool.gasPrice, or nil when only GasTipCap is
-// compared. Remote entry and the SetGasPrice prune both use it, so a transaction
-// the pool would reject at entry is never kept after the threshold rises.
-// The caller must hold pool.mu.
-func (pool *TxPool) remoteTipBaseFee() *big.Int {
-	if !pool.eip1559 || !params.DropUnderPriced {
+// minBaseFee returns the lowest baseFee a block can carry, or nil before
+// EIP-1559. Entry checks a remote transaction's effectiveGasTip and a local
+// transaction's gasFeeCap against it, and the SetGasPrice prune uses the same
+// value, so a remote transaction the pool would reject at entry is never kept
+// after the threshold rises. The caller must hold pool.mu.
+func (pool *TxPool) minBaseFee() *big.Int {
+	if !pool.eip1559 {
 		return nil
 	}
 	return big.NewInt(params.MinBaseFee)
@@ -719,22 +719,27 @@ func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
 	if !local && tx.GasTipCapIntCmp(pool.gasPrice) < 0 {
 		return ErrUnderpriced
 	}
-	// Wemix: effectiveGasTip is a correctness check, not a local-only courtesy.
-	// --txpool.nolocals routes RPC tx through the remote path, which otherwise
-	// skips it, so a tx that can never be mined sits pending forever. baseFee
-	// varies per block, so gate remote entry on the minimum possible baseFee
-	// (CalcBaseFee floors it at params.MinBaseFee): if effectiveGasTip falls
-	// short even there, the tx is un-mineable at any baseFee. Before London
+	// Wemix: reject a tx that no block could include. baseFee varies per block,
+	// so gate entry on the minimum possible baseFee (CalcBaseFee floors it at
+	// params.MinBaseFee): a tx that falls short even there is un-mineable at
+	// any baseFee and would block its sender's later nonces. Before London
 	// there is no baseFee and the miner compares the tip alone, so the gate
-	// only applies once EIP-1559 is active.
-	if !local {
-		if baseFee := pool.remoteTipBaseFee(); baseFee != nil && tx.EffectiveGasTipIntCmp(pool.gasPrice, baseFee) < 0 {
+	// only applies once EIP-1559 is active. The two kinds need different
+	// fields because the miner treats them differently:
+	//   - remote: the miner skips a remote tx whose effectiveGasTip is below
+	//     pool.gasPrice, so effectiveGasTip at the minimum baseFee must reach
+	//     pool.gasPrice.
+	//   - local: Pending exempts locals from the tip, so the miner includes
+	//     them below pool.gasPrice. Only gasFeeCap must reach the minimum
+	//     baseFee, or the state transition rejects the tx at every baseFee.
+	if minBaseFee := pool.minBaseFee(); minBaseFee != nil {
+		if local {
+			if tx.GasFeeCapIntCmp(minBaseFee) < 0 {
+				return ErrUnderpriced
+			}
+		} else if tx.EffectiveGasTipIntCmp(pool.gasPrice, minBaseFee) < 0 {
 			return ErrUnderpriced
 		}
-	}
-	// Wemix: drop transactions if given fees are less than maxPriorityFeePerGas + baseFee
-	if local && params.DropUnderPriced && tx.EffectiveGasTipIntCmp(pool.gasPrice, pool.priced.urgent.baseFee) < 0 {
-		return ErrUnderpriced
 	}
 	// Ensure the transaction adheres to nonce ordering
 	if pool.currentState.GetNonce(from) > tx.Nonce() {

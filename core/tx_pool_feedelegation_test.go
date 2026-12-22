@@ -22,7 +22,7 @@ func feeDelegatedTransfer(t *testing.T, pool *TxPool, nonce uint64, senderKey, p
 		ChainID:   params.TestChainConfig.ChainID,
 		Nonce:     nonce,
 		GasTipCap: big.NewInt(1),
-		GasFeeCap: big.NewInt(1),
+		GasFeeCap: big.NewInt(minRemotePrice),
 		Gas:       params.TxGas,
 		To:        &common.Address{},
 		Value:     big.NewInt(0),
@@ -92,7 +92,7 @@ func TestFeeDelegationDemoteRequeuesFollowingTxs(t *testing.T) {
 				if delegated {
 					txs[nonce] = feeDelegatedTransfer(t, pool, uint64(nonce), senderKey, payerKey)
 				} else {
-					txs[nonce] = dynamicFeeTx(uint64(nonce), params.TxGas, big.NewInt(1), big.NewInt(1), senderKey)
+					txs[nonce] = dynamicFeeTx(uint64(nonce), params.TxGas, big.NewInt(minRemotePrice), big.NewInt(1), senderKey)
 				}
 			}
 			for i, err := range pool.AddRemotesSync(txs) {
