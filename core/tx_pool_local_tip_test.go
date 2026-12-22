@@ -11,6 +11,11 @@
 // Locals must enter below the minimum tip again. Remote entry keeps the
 // effectiveGasTip check at params.MinBaseFee, and --txpool.nolocals still sends
 // RPC transactions through it.
+//
+// A local still needs a gasFeeCap of at least params.MinBaseFee once EIP-1559
+// is active. Below it the transaction fails the state transition at every
+// baseFee, so it would never be mined and would block the sender's later
+// nonces.
 package core
 
 import (
@@ -46,7 +51,9 @@ func TestLocalTxExemptFromMinTip(t *testing.T) {
 		// lockedSender lists the sender under --txpool.locals.
 		lockedSender bool
 		noLocals     bool
-		entry        localTipEntry
+		// preLondon runs the pool on a chain without EIP-1559.
+		preLondon bool
+		entry     localTipEntry
 		// build makes a transaction the pool's minimum tip rejects on the
 		// remote path.
 		build func(key *ecdsa.PrivateKey) *types.Transaction
@@ -102,6 +109,48 @@ func TestLocalTxExemptFromMinTip(t *testing.T) {
 			},
 			want: ErrUnderpriced,
 		},
+		{
+			name:  "rpc legacy zero gas price",
+			entry: entryRPC,
+			build: func(key *ecdsa.PrivateKey) *types.Transaction {
+				return pricedTransaction(0, 100000, big.NewInt(0), key)
+			},
+			want: ErrUnderpriced,
+		},
+		{
+			name:  "rpc dynamic fee feeCap below min base fee",
+			entry: entryRPC,
+			build: func(key *ecdsa.PrivateKey) *types.Transaction {
+				return dynamicFeeTx(0, 100000, big.NewInt(params.MinBaseFee-1), big.NewInt(0), key)
+			},
+			want: ErrUnderpriced,
+		},
+		{
+			name:  "rpc dynamic fee feeCap == min base fee with zero tip",
+			entry: entryRPC,
+			build: func(key *ecdsa.PrivateKey) *types.Transaction {
+				return dynamicFeeTx(0, 100000, big.NewInt(params.MinBaseFee), big.NewInt(0), key)
+			},
+			want: nil,
+		},
+		{
+			name:         "txpool.locals sender zero gas price relayed by p2p",
+			lockedSender: true,
+			entry:        entryP2P,
+			build: func(key *ecdsa.PrivateKey) *types.Transaction {
+				return pricedTransaction(0, 100000, big.NewInt(0), key)
+			},
+			want: ErrUnderpriced,
+		},
+		{
+			name:      "rpc legacy zero gas price before london",
+			preLondon: true,
+			entry:     entryRPC,
+			build: func(key *ecdsa.PrivateKey) *types.Transaction {
+				return pricedTransaction(0, 100000, big.NewInt(0), key)
+			},
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		tt := tt
@@ -117,16 +166,24 @@ func TestLocalTxExemptFromMinTip(t *testing.T) {
 				config.Locals = []common.Address{sender}
 			}
 			statedb, _ := state.New(common.Hash{}, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
-			pool := NewTxPool(config, eip1559Config, &testBlockChain{10000000, statedb, new(event.Feed)})
+			chainConfig := eip1559Config
+			if tt.preLondon {
+				cpy := *eip1559Config
+				cpy.LondonBlock = nil
+				chainConfig = &cpy
+			}
+			pool := NewTxPool(config, chainConfig, &testBlockChain{10000000, statedb, new(event.Feed)})
 			defer pool.Stop()
 			<-pool.initDoneCh
 
 			// The test chain's head carries no base fee, so the pool's pending
 			// base fee is nil. A live London chain always has one of at least
 			// params.MinBaseFee; set it so the local path sees real conditions.
-			pool.mu.Lock()
-			pool.priced.SetBaseFee(big.NewInt(params.MinBaseFee))
-			pool.mu.Unlock()
+			if !tt.preLondon {
+				pool.mu.Lock()
+				pool.priced.SetBaseFee(big.NewInt(params.MinBaseFee))
+				pool.mu.Unlock()
+			}
 			pool.SetGasPrice(big.NewInt(localTipTestMinTip))
 			testAddBalance(pool, sender, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(1e6)))
 
