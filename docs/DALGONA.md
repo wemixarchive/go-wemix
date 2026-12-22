@@ -91,6 +91,7 @@ changed.
 | Lookup block | Reward parameters: canonical block at `header.Number - 1` | Actual parent (`header.ParentHash`, `header.Number - 1`) |
 | | Governance proxy addresses: latest block | |
 | State source | `BlockChain`'s state database | `state.Database` passed to `Finalize` |
+| Failure handling | Every lookup error returns `ErrNotInitialized` (fees-only fallback) | Uninitialized, reverting, or out-of-gas governance calls return `ErrNotInitialized`; missing parent header or parent state open/`StateDB.Error()` failures return an error |
 
 PoW is not affected. It computes static block and uncle rewards directly and
 does not use the governance reward path.
@@ -107,7 +108,7 @@ produced. It selects the lookup by the number of the block being processed,
   opened from the `state.Database` passed to `Finalize`, through
   `blockStateCaller` in `wemix/state_caller.go`.
 
-`blockStateCaller` runs the calls with the parent header as the block context.
-The EVM timeout that the node applies to `eth_call` does not apply to them.
-Other governance lookups outside reward calculation are not changed for this
-rule.
+`blockStateCaller` runs each call with the parent header as the block context
+and caps its gas at `parent.GasLimit`. The EVM timeout that the node applies to
+`eth_call` does not apply to them. Other governance lookups outside reward
+calculation are not changed for this rule.
