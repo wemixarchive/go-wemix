@@ -432,3 +432,100 @@ func TestGetBriocheBlockReward(t *testing.T) {
 		}
 	}
 }
+
+func TestBriocheConfigValidate(t *testing.T) {
+	testcases := []struct {
+		name    string
+		config  *BriocheConfig
+		wantErr string
+	}{
+		{name: "nil config", config: nil},
+		{name: "nil halving period", config: &BriocheConfig{FirstHalvingBlock: big.NewInt(100), HalvingTimes: 10}},
+		{name: "minimum positive period", config: &BriocheConfig{HalvingPeriod: big.NewInt(1)}},
+		{name: "mainnet-like period", config: &BriocheConfig{HalvingPeriod: big.NewInt(63_115_200)}},
+		{
+			name: "zero period with halving active",
+			config: &BriocheConfig{
+				FirstHalvingBlock: big.NewInt(100),
+				HalvingPeriod:     big.NewInt(0),
+				HalvingTimes:      10,
+				HalvingRate:       50,
+			},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
+		},
+		{
+			name: "negative period with halving active",
+			config: &BriocheConfig{
+				FirstHalvingBlock: big.NewInt(100),
+				HalvingPeriod:     big.NewInt(-1),
+				HalvingTimes:      10,
+				HalvingRate:       50,
+			},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got -1",
+		},
+		{
+			name:    "zero period with halving times 0",
+			config:  &BriocheConfig{FirstHalvingBlock: big.NewInt(100), HalvingPeriod: big.NewInt(0), HalvingTimes: 0},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
+		},
+		{
+			name:    "zero period with nil first halving block",
+			config:  &BriocheConfig{HalvingPeriod: big.NewInt(0), HalvingTimes: 10},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
+		},
+		{name: "positive block reward", config: &BriocheConfig{BlockReward: big.NewInt(1e18), HalvingPeriod: big.NewInt(10)}},
+		{name: "zero block reward", config: &BriocheConfig{BlockReward: big.NewInt(0), HalvingPeriod: big.NewInt(10)}},
+		{
+			name: "negative block reward with halving active",
+			config: &BriocheConfig{
+				BlockReward:       big.NewInt(-1),
+				FirstHalvingBlock: big.NewInt(100),
+				HalvingPeriod:     big.NewInt(10),
+				HalvingTimes:      3,
+				HalvingRate:       50,
+			},
+			wantErr: "invalid brioche config: blockReward must not be negative, got -1",
+		},
+		{
+			name:    "negative block reward with nil halving period",
+			config:  &BriocheConfig{BlockReward: big.NewInt(-1000)},
+			wantErr: "invalid brioche config: blockReward must not be negative, got -1000",
+		},
+		{
+			name:    "invalid period is reported before invalid block reward",
+			config:  &BriocheConfig{BlockReward: big.NewInt(-1), HalvingPeriod: big.NewInt(0)},
+			wantErr: "invalid brioche config: halvingPeriod must be positive, got 0",
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.config.Validate()
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Errorf("Validate() unexpected error: %v", err)
+			case tc.wantErr != "" && err == nil:
+				t.Errorf("Validate() = nil, want error %q", tc.wantErr)
+			case tc.wantErr != "" && err.Error() != tc.wantErr:
+				t.Errorf("Validate() error = %q, want %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestWemixNetworksBriocheConfigValid keeps the built-in mainnet and testnet
+// halving parameters valid so that a node on either network always starts.
+func TestWemixNetworksBriocheConfigValid(t *testing.T) {
+	for name, cfg := range map[string]*ChainConfig{
+		"mainnet": WemixMainnetChainConfig,
+		"testnet": WemixTestnetChainConfig,
+	} {
+		if cfg.Brioche == nil {
+			t.Errorf("%s: Brioche config is nil", name)
+			continue
+		}
+		if err := cfg.Brioche.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
