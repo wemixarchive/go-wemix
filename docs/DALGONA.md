@@ -1,14 +1,15 @@
 # Dalgona Hard Fork
 
 Dalgona is a go-wemix hard fork. It bundles independent fixes that take effect
-at the same block. This document describes how the fork is activated and, for
-each change, what it does and how it is tested.
+at the same block. This document describes how the fork is activated and what
+each change does.
 
 ## Changes
 
 | Change | Area | Summary |
 |--------|------|---------|
 | [SPoA timestamp lower bound](#spoa-timestamp-lower-bound) | Header verification | SPoA rejects a block whose timestamp is older than its parent's |
+| [Reward parameters from parent state](#reward-parameters-from-parent-state) | Block rewards | Governance reward parameters are read from the parent block state instead of via RPC |
 
 ## Activation
 
@@ -74,3 +75,40 @@ to the PoW timestamp check and runs after the future timestamp limit.
 `timeIt` in the miner picks a block's timestamp as the larger of the current
 time and the parent's timestamp, so a producer never builds a block that the new
 rule rejects. Production code is not changed for this rule.
+
+## Reward parameters from parent state
+
+### Behavior
+
+From the fork block on, SPoA reads governance reward parameters directly from
+the parent block state instead of querying them through the node's own RPC. The
+parameters read, the reward distribution formula and the block format are not
+changed.
+
+| Aspect | Before the fork block | From the fork block on |
+|--------|-----------------------|------------------------|
+| Lookup path | In-process `eth_call` through the node's RPC client | Read-only EVM `StaticCall` via `blockStateCaller` |
+| Lookup block | Reward parameters: canonical block at `header.Number - 1` | Actual parent (`header.ParentHash`, `header.Number - 1`) |
+| | Governance proxy addresses: latest block | |
+| State source | `BlockChain`'s state database | `state.Database` passed to `Finalize` |
+| Failure handling | Every lookup error returns `ErrNotInitialized` (fees-only fallback) | Uninitialized, reverting, or out-of-gas governance calls return `ErrNotInitialized`; missing parent header or parent state open/`StateDB.Error()` failures return an error |
+
+PoW is not affected. It computes static block and uncle rewards directly and
+does not use the governance reward path.
+
+`calculateRewards` in `wemix/admin.go` is called from `Finalize` in
+`consensus/ethash/consensus.go` when a block is verified and when it is
+produced. It selects the lookup by the number of the block being processed,
+`IsDalgona(header.Number)`, not by the node's current head:
+
+- Before the fork block, `calculateRewardsLegacy` keeps the `eth_call` lookup at
+  `header.Number - 1`. A node that syncs the pre-fork blocks after the chain has
+  passed the fork block still uses this path for them.
+- From the fork block on, `calculateRewardsFromParent` reads the parent state
+  opened from the `state.Database` passed to `Finalize`, through
+  `blockStateCaller` in `wemix/state_caller.go`.
+
+`blockStateCaller` runs each call with the parent header as the block context
+and caps its gas at `parent.GasLimit`. The EVM timeout that the node applies to
+`eth_call` does not apply to them. Other governance lookups outside reward
+calculation are not changed for this rule.

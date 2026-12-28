@@ -23,6 +23,9 @@ import (
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/log"
@@ -35,6 +38,7 @@ import (
 	gov "github.com/ethereum/go-ethereum/wemix/bind"
 	"github.com/ethereum/go-ethereum/wemix/metclient"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
+	wemixrewards "github.com/ethereum/go-ethereum/wemix/rewards"
 	"github.com/pkg/errors"
 )
 
@@ -313,12 +317,36 @@ func (ma *wemixAdmin) getWemixNodes(ctx context.Context, block *big.Int) ([]*wem
 	return nodes, err
 }
 
+// getRewardParams reads the reward parameters at height through the node's RPC client
+// using the legacy contract lookup path (getRegGovEnvContracts).
 func (ma *wemixAdmin) getRewardParams(ctx context.Context, height *big.Int) (*rewardParameters, error) {
-	rp := &rewardParameters{}
 	contracts, err := ma.getRegGovEnvContracts(ctx, height)
 	if err != nil {
 		return nil, err
 	}
+	callers := &gov.GovCallers{
+		Registry:         &contracts.Registry.RegistryCaller,
+		GovImp:           &contracts.GovImp.GovImpCaller,
+		StakingImp:       &contracts.StakingImp.StakingImpCaller,
+		BallotStorageImp: &contracts.BallotStorageImp.BallotStorageImpCaller,
+		EnvStorageImp:    &contracts.EnvStorageImp.EnvStorageImpCaller,
+	}
+	return readRewardParams(ctx, callers, height)
+}
+
+// getRewardParamsFromCaller reads the reward parameters at height through caller.
+func (ma *wemixAdmin) getRewardParamsFromCaller(ctx context.Context, caller bind.ContractCaller, height *big.Int) (*rewardParameters, error) {
+	opts := &bind.CallOpts{Context: ctx, BlockNumber: height}
+	contracts, err := gov.GetGovCallersByOwner(opts, caller, ma.bootAccount)
+	if err != nil {
+		return nil, err
+	}
+	return readRewardParams(ctx, contracts, height)
+}
+
+func readRewardParams(ctx context.Context, contracts *gov.GovCallers, height *big.Int) (*rewardParameters, error) {
+	var err error
+	rp := &rewardParameters{}
 	opts := &bind.CallOpts{Context: ctx, BlockNumber: height}
 
 	rp.rewardAmount, err = contracts.EnvStorageImp.GetBlockRewardAmount(opts)
@@ -352,6 +380,9 @@ func (ma *wemixAdmin) getRewardParams(ctx context.Context, height *big.Int) (*re
 
 	feeCollector, err := contracts.Registry.GetContractAddress(opts, metclient.ToBytes32(gov.DOMAIN_FeeCollector))
 	if err != nil {
+		if errors.Is(err, ErrStateRead) {
+			return nil, errors.Wrap(err, gov.DOMAIN_FeeCollector)
+		}
 		rp.feeCollector = nil
 	} else {
 		rp.feeCollector = &feeCollector
@@ -903,10 +934,9 @@ func calculateRewardsWithParams(config *params.ChainConfig, rp *rewardParameters
 	return
 }
 
-func calculateRewards(config *params.ChainConfig, num, fees *big.Int, addBalance func(common.Address, *big.Int)) ([]byte, error) {
-	if admin == nil {
-		return nil, wemixminer.ErrNotInitialized
-	}
+// calculateRewardsLegacy reads the reward parameters through eth_call at block num-1.
+// It is used for blocks before the Dalgona fork.
+func calculateRewardsLegacy(config *params.ChainConfig, num, fees *big.Int, addBalance func(common.Address, *big.Int)) ([]byte, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -917,6 +947,42 @@ func calculateRewards(config *params.ChainConfig, num, fees *big.Int, addBalance
 	}
 
 	return calculateRewardsWithParams(config, rp, num, fees, addBalance)
+}
+
+// calculateRewards computes the block rewards of header. Blocks before the
+// Dalgona fork use the eth_call based lookup; from Dalgona on, the reward
+// parameters are read from the parent state.
+func calculateRewards(chain consensus.ChainHeaderReader, header *types.Header, db state.Database, addBalance func(common.Address, *big.Int)) ([]byte, error) {
+	if admin == nil {
+		return nil, wemixminer.ErrNotInitialized
+	}
+	if !chain.Config().IsDalgona(header.Number) {
+		return calculateRewardsLegacy(chain.Config(), header.Number, header.Fees, addBalance)
+	}
+	return calculateRewardsFromParent(chain, header, db, addBalance)
+}
+
+// calculateRewardsFromParent reads the reward parameters from the parent state of header.
+func calculateRewardsFromParent(chain consensus.ChainHeaderReader, header *types.Header, db state.Database, addBalance func(common.Address, *big.Int)) ([]byte, error) {
+	caller, err := newBlockStateCallerAtParent(chain, header, db)
+	if err != nil {
+		return nil, err
+	}
+
+	rp, err := admin.getRewardParamsFromCaller(context.Background(), caller, caller.header.Number)
+	if errors.Is(err, ErrStateRead) {
+		return nil, err
+	}
+	// Catch state read errors swallowed by inner lookups such as GetRegistryByOwner.
+	if stateErr := caller.state.Error(); stateErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStateRead, stateErr)
+	}
+	if err != nil {
+		// all goes to the coinbase
+		return nil, wemixminer.ErrNotInitialized
+	}
+
+	return calculateRewardsWithParams(chain.Config(), rp, header.Number, header.Fees, addBalance)
 }
 
 func getCoinbase(height *big.Int) (common.Address, error) {
@@ -1530,7 +1596,6 @@ func init() {
 	wemixminer.IsPartnerFunc = IsPartner
 	wemixminer.AmHubFunc = AmHub
 	wemixminer.SuggestGasPriceFunc = suggestGasPrice
-	wemixminer.CalculateRewardsFunc = calculateRewards
 	wemixminer.GetCoinbaseFunc = getCoinbase
 	wemixminer.SignBlockFunc = signBlock
 	wemixminer.VerifyBlockSigFunc = verifyBlockSig
@@ -1542,6 +1607,8 @@ func init() {
 	wemixminer.HasMiningTokenFunc = hasMiningToken
 	wemixminer.AbandonMiningTokenFunc = abandonMiningToken
 	wemixminer.NodeNameForPeerIDFunc = NodeNameForPeerID
+
+	wemixrewards.CalculateRewardsFunc = calculateRewards
 
 	wemixapi.Info = Info
 	wemixapi.GetMiners = getMiners
