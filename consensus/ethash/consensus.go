@@ -86,6 +86,7 @@ var (
 	errDuplicateUncle    = errors.New("duplicate uncle")
 	errUncleIsAncestor   = errors.New("uncle is ancestor")
 	errDanglingUncle     = errors.New("uncle's parent is not ancestor")
+	errUnexpectedUncles  = errors.New("uncles are not allowed in SPoA")
 	errInvalidDifficulty = errors.New("non-positive difficulty")
 	errInvalidMixDigest  = errors.New("invalid mix digest")
 	errInvalidPoW        = errors.New("invalid proof-of-work")
@@ -209,6 +210,12 @@ func (ethash *Ethash) VerifyUncles(chain consensus.ChainReader, block *types.Blo
 	}
 	if len(block.Uncles()) == 0 {
 		return nil
+	}
+	// Wemix: SPoA producers never include uncles. From the Dalgona fork on, reject
+	// them: an uncle's miner is checked against the state after the uncle's parent,
+	// which a node may have pruned, so nodes could disagree on the same block.
+	if !wemixminer.IsPoW() && chain.Config().IsDalgona(block.Number()) {
+		return errUnexpectedUncles
 	}
 	// Gather the set of past uncles and ancestors
 	uncles, ancestors := mapset.NewSet(), make(map[common.Hash]*types.Header)

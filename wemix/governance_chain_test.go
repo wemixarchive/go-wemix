@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/trie"
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
 )
 
@@ -263,6 +264,9 @@ func TestImportChecksEveryBlockOfBatch(t *testing.T) {
 	net := newTestNetwork(t, 0, 4, "A", "B", "C", "D", "E")
 	producer := net.node()
 	blocks := producer.mine("A", "B", "C")
+	// a valid sibling of block 3
+	uncle := blocks[2].Header()
+	uncle.Time++
 	for _, tc := range []struct {
 		name  string
 		block *types.Block
@@ -272,6 +276,7 @@ func TestImportChecksEveryBlockOfBatch(t *testing.T) {
 		{"miner limit", producer.build("B", nil), consensus.ErrUnauthorized.Error()},
 		{"base fee", resign(t, net.members["D"], producer.build("D", nil), func(h *types.Header) { h.BaseFee.Add(h.BaseFee, common.Big1) }), "invalid baseFee"},
 		{"no base fee", resign(t, net.members["D"], producer.build("D", nil), func(h *types.Header) { h.BaseFee = nil }), "missing baseFee"},
+		{"uncle", types.NewBlock(producer.build("D", nil).Header(), nil, []*types.Header{uncle}, nil, trie.NewStackTrie(nil)), "uncles are not allowed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := net.node()
@@ -285,8 +290,9 @@ func TestImportChecksEveryBlockOfBatch(t *testing.T) {
 			if tc.name != "no base fee" && node.chain.CurrentBlock().NumberU64() != 3 {
 				t.Errorf("head = %d, want 3", node.chain.CurrentBlock().NumberU64())
 			}
-			// On top of a known state the header check alone rejects it.
-			if err := producer.chain.Engine().VerifyHeader(producer.chain, tc.block.Header(), true); err == nil {
+			// On top of a known state the header check alone rejects it, except for
+			// the uncle, which is not part of the header.
+			if err := producer.chain.Engine().VerifyHeader(producer.chain, tc.block.Header(), true); tc.name != "uncle" && err == nil {
 				t.Error("the header passed on top of a known state")
 			}
 		})
