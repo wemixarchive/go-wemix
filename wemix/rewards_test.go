@@ -193,8 +193,8 @@ func setCalculateRewardsFunc(t *testing.T, rp *rewardParameters) {
 	t.Cleanup(func() { wemixrewards.CalculateRewardsFunc = orig })
 }
 
-func makeSignBlockFunc(privateKey *ecdsa.PrivateKey) func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
-	return func(height *big.Int, hash common.Hash) (coinbase common.Address, sig []byte, err error) {
+func makeSignBlockFunc(privateKey *ecdsa.PrivateKey) func(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
+	return func(height *big.Int, parentHash, hash common.Hash) (coinbase common.Address, sig []byte, err error) {
 		data := append(height.Bytes(), hash.Bytes()...)
 		data = crypto.Keccak256(data)
 		sig, _ = crypto.Sign(data, privateKey)
@@ -202,16 +202,16 @@ func makeSignBlockFunc(privateKey *ecdsa.PrivateKey) func(height *big.Int, hash 
 	}
 }
 
-func verifyBlockSigForTest(height *big.Int, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
+func verifyBlockSigForTest(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	var data []byte
 	data = append(height.Bytes(), hash.Bytes()...)
 	data = crypto.Keccak256(data)
 	pubKey, err := crypto.SigToPub(data, sig)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	signer := crypto.PubkeyToAddress(*pubKey)
-	return coinbase == signer
+	return coinbase == signer, nil
 }
 
 func TestRewardValidation(t *testing.T) {

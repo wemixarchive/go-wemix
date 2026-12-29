@@ -985,7 +985,7 @@ func calculateRewardsFromParent(chain consensus.ChainHeaderReader, header *types
 	return calculateRewardsWithParams(chain.Config(), rp, header.Number, header.Fees, addBalance)
 }
 
-func getCoinbase(height *big.Int) (common.Address, error) {
+func getCoinbase(height *big.Int, parentHash common.Hash) (common.Address, error) {
 	if admin == nil {
 		return common.Address{}, wemixminer.ErrNotInitialized
 	}
@@ -1009,7 +1009,7 @@ func getCoinbase(height *big.Int) (common.Address, error) {
 	}
 }
 
-func signBlock(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+func signBlock(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
 	if admin == nil {
 		return common.Address{}, nil, wemixminer.ErrNotInitialized
 	}
@@ -1042,11 +1042,11 @@ func signBlock(height *big.Int, hash common.Hash) (common.Address, []byte, error
 	}
 }
 
-func verifyBlockSig(height *big.Int, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
+func verifyBlockSig(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	// Without an admin there is nothing to verify against; reject rather
 	// than accept an unchecked signature.
 	if admin == nil {
-		return false
+		return false, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1055,15 +1055,15 @@ func verifyBlockSig(height *big.Int, coinbase common.Address, nodeId []byte, has
 	num := new(big.Int).Sub(height, common.Big1)
 	contracts, err := admin.getRegGovEnvContracts(ctx, num)
 	if err != nil {
-		return err == wemixminer.ErrNotInitialized || errors.Is(err, ethereum.NotFound)
+		return err == wemixminer.ErrNotInitialized || errors.Is(err, ethereum.NotFound), nil
 	}
 	gov := contracts.GovImp
 	count, err := gov.GetMemberLength(&bind.CallOpts{Context: ctx, BlockNumber: num})
 	if err != nil {
-		return err == wemixminer.ErrNotInitialized
+		return err == wemixminer.ErrNotInitialized, nil
 	}
 	if count.Sign() == 0 {
-		return true
+		return true, nil
 	}
 	// if minerNodeId is given, i.e. present in block header, use it,
 	// otherwise, derive it from the codebase
@@ -1071,26 +1071,26 @@ func verifyBlockSig(height *big.Int, coinbase common.Address, nodeId []byte, has
 	if len(nodeId) == 0 {
 		nodeId, err = coinbaseExists(ctx, height, gov, &coinbase)
 		if err != nil || len(nodeId) == 0 {
-			return false
+			return false, nil
 		}
 		data = append(height.Bytes(), hash.Bytes()...)
 		data = crypto.Keccak256(data)
 	} else {
 		if _, err := enodeExists(ctx, height, gov, nodeId); err != nil {
-			return false
+			return false, nil
 		}
 		data = hash.Bytes()
 	}
 	pubKey, err := crypto.Ecrecover(data, sig)
 	if err != nil || len(pubKey) < 1 || !bytes.Equal(nodeId, pubKey[1:]) {
-		return false
+		return false, nil
 	}
 	// check miner limit
 	if !checkMinerLimit {
-		return true
+		return true, nil
 	}
 	ok, err := admin.verifyMinerLimit(ctx, height, gov, &coinbase, nodeId)
-	return err == nil && ok
+	return err == nil && ok, nil
 }
 
 func (ma *wemixAdmin) getNodeInfo() (*p2p.NodeInfo, error) {
@@ -1181,7 +1181,7 @@ func suggestGasPrice() *big.Int {
 	return fee
 }
 
-func getBlockBuildParameters(height *big.Int) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
+func getBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
 	err = wemixminer.ErrNotInitialized
 
 	blockBuildParamsLock.Lock()

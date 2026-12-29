@@ -44,7 +44,7 @@ func TestCalcBaseFeeWemixFloor(t *testing.T) {
 	}
 	for _, tc := range tests {
 		rate := tc.changeRate
-		wemixminer.GetBlockBuildParametersFunc = func(*big.Int) (int64, *big.Int, *big.Int, int64, int64, error) {
+		wemixminer.GetBlockBuildParametersFunc = func(*big.Int, common.Hash) (int64, *big.Int, *big.Int, int64, int64, error) {
 			return 15, maxBaseFee, big.NewInt(gasLimit), rate, gasTargetPercentage, nil
 		}
 		parent := &types.Header{

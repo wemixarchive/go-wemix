@@ -39,7 +39,7 @@ func stubGovernance(t *testing.T) *int64 {
 
 	var calls int64
 	prevFn := wemixminer.GetBlockBuildParametersFunc
-	wemixminer.GetBlockBuildParametersFunc = func(height *big.Int) (int64, *big.Int, *big.Int, int64, int64, error) {
+	wemixminer.GetBlockBuildParametersFunc = func(height *big.Int, hash common.Hash) (int64, *big.Int, *big.Int, int64, int64, error) {
 		atomic.AddInt64(&calls, 1)
 		return 15, big.NewInt(1e18), big.NewInt(0), 0, 100, nil
 	}

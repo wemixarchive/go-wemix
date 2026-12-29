@@ -40,7 +40,7 @@ func TestWemixBackends(t *testing.T) {
 	defaultEnv := gov.DefaultInitEnvStorage
 
 	require.True(t, defaultEnv.MAX_PRIORITY_FEE_PER_GAS.Cmp(wemix_miner.SuggestGasPrice()) == 0)
-	coinBase, err := wemix_miner.GetCoinbase(common.Big0)
+	coinBase, err := wemix_miner.GetCoinbase(common.Big0, common.Hash{})
 	require.NoError(t, err)
 	require.Equal(t, opts.From, coinBase)
 

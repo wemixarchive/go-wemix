@@ -477,14 +477,14 @@ func TestCalculateRewardsWithoutGovernanceFallback(t *testing.T) {
 	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
 
 	prevSign := wemixminer.SignBlockFunc
-	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+	wemixminer.SignBlockFunc = func(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
 		return coinbase, nil, nil
 	}
 	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })
 
 	prevVerify := wemixminer.VerifyBlockSigFunc
-	wemixminer.VerifyBlockSigFunc = func(height *big.Int, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
-		return true
+	wemixminer.VerifyBlockSigFunc = func(height *big.Int, parentHash common.Hash, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
+		return true, nil
 	}
 	t.Cleanup(func() { wemixminer.VerifyBlockSigFunc = prevVerify })
 
@@ -553,14 +553,14 @@ func TestInsertChainParentStateReadError(t *testing.T) {
 	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
 
 	prevSign := wemixminer.SignBlockFunc
-	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+	wemixminer.SignBlockFunc = func(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
 		return owner, nil, nil
 	}
 	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })
 
 	prevVerify := wemixminer.VerifyBlockSigFunc
-	wemixminer.VerifyBlockSigFunc = func(height *big.Int, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
-		return true
+	wemixminer.VerifyBlockSigFunc = func(height *big.Int, parentHash common.Hash, cb common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
+		return true, nil
 	}
 	t.Cleanup(func() { wemixminer.VerifyBlockSigFunc = prevVerify })
 
@@ -692,7 +692,7 @@ func TestGenerateChainRewardsWithDalgona(t *testing.T) {
 	t.Cleanup(func() { params.ConsensusMethod = prevConsensus })
 
 	prevSign := wemixminer.SignBlockFunc
-	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+	wemixminer.SignBlockFunc = func(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
 		return owner, nil, nil
 	}
 	t.Cleanup(func() { wemixminer.SignBlockFunc = prevSign })

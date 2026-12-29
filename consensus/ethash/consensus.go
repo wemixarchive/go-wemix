@@ -333,7 +333,19 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 		return fmt.Errorf("go-wemix does not support blocks after ProvisionalWBFT hard fork")
 	}
 	// Wemix: Check if it's generated and signed by a registered node
-	if !wemixminer.IsPoW() && !wemixminer.VerifyBlockSig(header.Number, header.Coinbase, header.MinerNodeId, header.Root, header.MinerNodeSig, chain.Config().IsPangyo(header.Number)) {
+	return verifyBlockSig(chain, header)
+}
+
+// verifyBlockSig checks that the header is signed by a node that may mine it.
+func verifyBlockSig(chain consensus.ChainHeaderReader, header *types.Header) error {
+	if wemixminer.IsPoW() {
+		return nil
+	}
+	ok, err := wemixminer.VerifyBlockSig(header.Number, header.ParentHash, header.Coinbase, header.MinerNodeId, header.Root, header.MinerNodeSig, chain.Config().IsPangyo(header.Number))
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return consensus.ErrUnauthorized
 	}
 	return nil
@@ -636,7 +648,7 @@ func (ethash *Ethash) FinalizeAndAssemble(chain consensus.ChainHeaderReader, hea
 
 	// sign header.Root with node's private key
 	if !wemixminer.IsPoW() {
-		coinbase, sig, err := wemixminer.SignBlock(header.Number, header.Root)
+		coinbase, sig, err := wemixminer.SignBlock(header.Number, header.ParentHash, header.Root)
 		if err != nil {
 			return nil, err
 		} else {

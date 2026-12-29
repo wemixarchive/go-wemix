@@ -16,13 +16,13 @@ var (
 	AmPartnerFunc               func() bool
 	IsPartnerFunc               func(string) bool
 	AmHubFunc                   func(string) int
-	GetCoinbaseFunc             func(height *big.Int) (coinbase common.Address, err error)
-	SignBlockFunc               func(height *big.Int, hash common.Hash) (coinbase common.Address, sig []byte, err error)
-	VerifyBlockSigFunc          func(height *big.Int, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool
+	GetCoinbaseFunc             func(height *big.Int, parentHash common.Hash) (coinbase common.Address, err error)
+	SignBlockFunc               func(height *big.Int, parentHash, hash common.Hash) (coinbase common.Address, sig []byte, err error)
+	VerifyBlockSigFunc          func(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error)
 	RequirePendingTxsFunc       func() bool
 	VerifyBlockRewardsFunc      func(height *big.Int) interface{}
 	SuggestGasPriceFunc         func() *big.Int
-	GetBlockBuildParametersFunc func(height *big.Int) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error)
+	GetBlockBuildParametersFunc func(height *big.Int, hash common.Hash) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error)
 	AcquireMiningTokenFunc      func(height *big.Int, parentHash common.Hash) (bool, error)
 	ReleaseMiningTokenFunc      func(height *big.Int, hash, parentHash common.Hash) error
 	HasMiningTokenFunc          func() bool
@@ -88,29 +88,36 @@ func IsPoW() bool {
 	return params.ConsensusMethod == params.ConsensusPoW
 }
 
-func GetCoinbase(height *big.Int) (coinbase common.Address, err error) {
+// GetCoinbase returns the reward address of this node for the block at height
+// on top of parentHash.
+func GetCoinbase(height *big.Int, parentHash common.Hash) (coinbase common.Address, err error) {
 	if GetCoinbaseFunc == nil {
 		err = ErrNotInitialized
 	} else {
-		coinbase, err = GetCoinbaseFunc(height)
+		coinbase, err = GetCoinbaseFunc(height, parentHash)
 	}
 	return
 }
 
-func SignBlock(height *big.Int, hash common.Hash) (coinbase common.Address, sig []byte, err error) {
+// SignBlock signs hash for the block at height on top of parentHash and returns
+// the reward address of this node for that block.
+func SignBlock(height *big.Int, parentHash, hash common.Hash) (coinbase common.Address, sig []byte, err error) {
 	if SignBlockFunc == nil {
 		err = ErrNotInitialized
 	} else {
-		coinbase, sig, err = SignBlockFunc(height, hash)
+		coinbase, sig, err = SignBlockFunc(height, parentHash, hash)
 	}
 	return
 }
 
-func VerifyBlockSig(height *big.Int, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
+// VerifyBlockSig reports whether the block at height on top of parentHash is
+// signed by a node that may mine it. An error means the check could not be
+// decided.
+func VerifyBlockSig(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	if VerifyBlockSigFunc == nil {
-		return false
+		return false, nil
 	} else {
-		return VerifyBlockSigFunc(height, coinbase, nodeId, hash, sig, checkMinerLimit)
+		return VerifyBlockSigFunc(height, parentHash, coinbase, nodeId, hash, sig, checkMinerLimit)
 	}
 }
 
@@ -138,12 +145,15 @@ func SuggestGasPrice() *big.Int {
 	}
 }
 
-func GetBlockBuildParameters(height *big.Int) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
+// GetBlockBuildParameters returns the governance parameters for building a block
+// on top of the block (height, hash). The error is ErrNotInitialized before the
+// governance is set up.
+func GetBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
 	if GetBlockBuildParametersFunc == nil {
 		// default values
 		return 15, big.NewInt(0), big.NewInt(0), 0, 100, ErrNotInitialized
 	} else {
-		return GetBlockBuildParametersFunc(height)
+		return GetBlockBuildParametersFunc(height, hash)
 	}
 }
 

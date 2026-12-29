@@ -62,7 +62,7 @@ func withAdmin(t *testing.T, ma *wemixAdmin) {
 
 func TestVerifyBlockSigWithoutAdmin(t *testing.T) {
 	withAdmin(t, nil)
-	if verifyBlockSig(big.NewInt(1), common.Address{}, nil, common.Hash{}, nil, true) {
+	if ok, _ := verifyBlockSig(big.NewInt(1), common.Hash{}, common.Address{}, nil, common.Hash{}, nil, true); ok {
 		t.Fatal("verifyBlockSig accepted a block with no admin to verify against")
 	}
 }

@@ -29,10 +29,12 @@ func setSPoAChainTestGlobals(t *testing.T) {
 		wemixminer.GetBlockBuildParametersFunc = prevParams
 	})
 	params.ConsensusMethod = params.ConsensusETCD
-	wemixminer.SignBlockFunc = func(height *big.Int, hash common.Hash) (common.Address, []byte, error) {
+	wemixminer.SignBlockFunc = func(height *big.Int, parentHash, hash common.Hash) (common.Address, []byte, error) {
 		return common.Address{0x01}, []byte{0x01}, nil
 	}
-	wemixminer.VerifyBlockSigFunc = func(*big.Int, common.Address, []byte, common.Hash, []byte, bool) bool { return true }
+	wemixminer.VerifyBlockSigFunc = func(*big.Int, common.Hash, common.Address, []byte, common.Hash, []byte, bool) (bool, error) {
+		return true, nil
+	}
 	// Leaving the build parameters unset makes the gas limit and base fee checks
 	// return early, so the test does not need governance state.
 	wemixminer.GetBlockBuildParametersFunc = nil

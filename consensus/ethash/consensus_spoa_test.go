@@ -75,7 +75,9 @@ func setSPoATestGlobals(t *testing.T, method int) {
 		wemixminer.GetBlockBuildParametersFunc = prevParams
 	})
 	params.ConsensusMethod = method
-	wemixminer.VerifyBlockSigFunc = func(*big.Int, common.Address, []byte, common.Hash, []byte, bool) bool { return true }
+	wemixminer.VerifyBlockSigFunc = func(*big.Int, common.Hash, common.Address, []byte, common.Hash, []byte, bool) (bool, error) {
+		return true, nil
+	}
 	// Leaving the build parameters unset makes VerifyEip1559Header return early,
 	// so the test does not need governance state for the gas limit and base fee.
 	wemixminer.GetBlockBuildParametersFunc = nil

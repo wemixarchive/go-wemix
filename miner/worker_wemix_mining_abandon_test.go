@@ -74,10 +74,10 @@ func installMiningTokenHooks(t *testing.T, m *miningTokenModel, opts tokenHookOp
 		m.abandoned++
 		return nil
 	}
-	wemixminer.GetCoinbaseFunc = func(*big.Int) (common.Address, error) {
+	wemixminer.GetCoinbaseFunc = func(*big.Int, common.Hash) (common.Address, error) {
 		return testBankAddress, opts.coinbaseErr
 	}
-	wemixminer.SignBlockFunc = func(*big.Int, common.Hash) (common.Address, []byte, error) {
+	wemixminer.SignBlockFunc = func(*big.Int, common.Hash, common.Hash) (common.Address, []byte, error) {
 		return testBankAddress, nil, opts.signErr
 	}
 }

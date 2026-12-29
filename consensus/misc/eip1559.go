@@ -38,7 +38,7 @@ func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Heade
 			parentGasLimit = parent.GasLimit * params.ElasticityMultiplier
 		}
 	} else {
-		_, _, _, _, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number)
+		_, _, _, _, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number, parent.Hash())
 		if err == wemixminer.ErrNotInitialized {
 			return nil
 		}
@@ -78,7 +78,7 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 	)
 	if !wemixminer.IsPoW() {
 		// NB: in Wemix both elasticityMultiplier & baseFeeChangeDenominator are percentage numbers
-		_, maxBaseFeeGov, _, baseFeeMaxChangeRate, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number)
+		_, maxBaseFeeGov, _, baseFeeMaxChangeRate, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number, parent.Hash())
 		if err == wemixminer.ErrNotInitialized {
 			return new(big.Int).Set(parent.BaseFee)
 		}

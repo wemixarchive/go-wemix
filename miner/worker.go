@@ -1335,7 +1335,7 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 	if parent == nil {
 		return nil, fmt.Errorf("missing parent")
 	}
-	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number())
+	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1470,7 +1470,7 @@ func (w *worker) refreshPending(locked bool) {
 
 	parent := w.chain.CurrentBlock()
 
-	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number())
+	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
 	num := parent.Number()
 	num.Add(num, common.Big1)
 	header := &types.Header{
@@ -1685,7 +1685,7 @@ func (w *worker) commitWork(interrupt *int32, noempty bool, timestamp int64) {
 	if !wemixminer.IsPoW() { // Wemix
 		// Non-PoW work is sealed synchronously and never kept in w.current, so stop its prefetcher on return.
 		defer work.discard()
-		if coinbase, err := wemixminer.GetCoinbase(work.header.Number); err == nil {
+		if coinbase, err := wemixminer.GetCoinbase(work.header.Number, work.header.ParentHash); err == nil {
 			work.coinbase = coinbase
 		} else {
 			log.Error("Error in getting coinbase", "err", err)
