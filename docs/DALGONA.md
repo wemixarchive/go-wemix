@@ -10,6 +10,8 @@ each change does.
 |--------|------|---------|
 | [SPoA timestamp lower bound](#spoa-timestamp-lower-bound) | Header verification | SPoA rejects a block whose timestamp is older than its parent's |
 | [Reward parameters from parent state](#reward-parameters-from-parent-state) | Block rewards | Governance reward parameters are read from the parent block state instead of via RPC |
+| [Block checks from parent state](#block-checks-from-parent-state) | Block verification and production | Members, miner limit and base fee parameters are read from the parent block state instead of via RPC |
+| [No uncles in SPoA](#no-uncles-in-spoa) | Block verification | SPoA rejects a block that contains uncles |
 
 ## Activation
 
@@ -110,5 +112,67 @@ produced. It selects the lookup by the number of the block being processed,
 
 `blockStateCaller` runs each call with the parent header as the block context
 and caps its gas at `parent.GasLimit`. The EVM timeout that the node applies to
-`eth_call` does not apply to them. Other governance lookups outside reward
-calculation are not changed for this rule.
+`eth_call` does not apply to them.
+
+## Block checks from parent state
+
+### Behavior
+
+From the fork block on, SPoA decides who may produce a block, and which gas
+limit and base fee it has to carry, by the governance state after the block's own
+parent. The verdict on a block depends on the block and its ancestors only. The
+rules, the governance contracts and the block format are not changed.
+
+| Aspect | Before the fork block | From the fork block on |
+|--------|-----------------------|------------------------|
+| Governance contracts, member list | `eth_call` at the canonical block `header.Number - 1` | State after the parent (`header.ParentHash`) |
+| Miners of the previous blocks (miner limit) | Canonical blocks by number | Ancestors, linked by `ParentHash` |
+| Base fee and gas target parameters | `eth_call` at the canonical block `header.Number - 1` | State after the parent (`header.ParentHash`) |
+| Cache | By block number or by `modifiedBlock` | By block hash |
+| Block or state missing on the node | Counts as "governance is not set up": the checks pass | The checks are repeated when the parent state is available |
+
+The same lookups serve block production: the coinbase and the signature of a new
+block, the miner's own eligibility, and the gas limit and base fee of the block
+being built. A producer therefore applies the rule that its peers verify.
+
+PoW is not affected. A light client holds no state, so it keeps the RPC lookup at
+every height.
+
+### When the checks run
+
+The state after a block exists only once the block has been executed. During sync
+the headers of a whole batch are verified first, when most of their parents have
+not been executed yet. The checks therefore run at two points:
+
+1. `VerifyHeader` and `VerifyHeaders` run them if the node holds the parent
+   state, which is the case for a new block on top of a known one. If it does
+   not, the header passes with the remaining header checks.
+2. `BlockValidator.ValidateBody` runs them again through
+   `consensus.ParentStateVerifier`, after it has made sure that the parent state is
+   available and before the block is executed. Here a missing state is an error.
+   No block is executed or becomes canonical without this check.
+
+Headers that are downloaded without executing their blocks, as in snap sync, only
+get the first check.
+
+### Results of the lookup
+
+| Governance state after the parent | Result |
+|-----------------------------------|--------|
+| Contracts not deployed, or no member yet | Any node may produce the block |
+| Member count or member list cannot be read from the contracts | Rejected with `ErrUnauthorized` |
+| Base fee parameters cannot be read from the contracts | The base fee stays at the parent's and is not checked |
+| Block, state or trie node missing on the node | `ErrStateUnavailable`; see above |
+
+`governanceReader` in `wemix/governance_state.go` does the lookup and keeps the
+results of the last 128 blocks. It runs the calls through `blockStateCaller` with a
+fixed gas cap of 105,000,000 per call, the default `--rpc.gascap`, so the result
+depends on the state only and not on the parent's header.
+
+## No uncles in SPoA
+
+From the fork block on, SPoA rejects a block that contains uncles. The producer
+of an uncle would have to be checked against the state after the uncle's parent,
+and a node may have pruned that state, so nodes could judge the same block
+differently. SPoA producers never include uncles, so no block that they build is
+affected. PoW keeps its uncle rules.
