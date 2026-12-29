@@ -21,11 +21,12 @@ import (
 var ErrStateRead = errors.New("state read error")
 
 // blockStateCaller runs contract calls against the state of a fixed block,
-// capping each call's gas at header.GasLimit (the parent header's gas limit).
+// capping each call's gas at gasCap.
 type blockStateCaller struct {
 	header *types.Header
 	state  *state.StateDB
 	evm    *vm.EVM
+	gasCap uint64
 }
 
 // newBlockStateCallerAtParent opens the parent state of header from db.
@@ -45,6 +46,8 @@ func newBlockStateCallerAtParent(chain consensus.ChainHeaderReader, header *type
 	return newBlockStateCaller(chain, parent, statedb), nil
 }
 
+// newBlockStateCaller returns a caller on statedb, the state after header. The gas
+// cap is header.GasLimit (the parent header's gas limit).
 func newBlockStateCaller(chain consensus.ChainHeaderReader, header *types.Header, statedb *state.StateDB) *blockStateCaller {
 	config := chain.Config()
 	blockCtx := core.NewEVMBlockContext(header, headerChainContext{chain}, &header.Coinbase)
@@ -52,6 +55,7 @@ func newBlockStateCaller(chain consensus.ChainHeaderReader, header *types.Header
 		header: header,
 		state:  statedb,
 		evm:    vm.NewEVM(blockCtx, vm.TxContext{GasPrice: new(big.Int)}, statedb, config, vm.Config{NoBaseFee: true}),
+		gasCap: header.GasLimit,
 	}
 }
 
@@ -91,10 +95,10 @@ func (c *blockStateCaller) CallContract(_ context.Context, call ethereum.CallMsg
 	if call.To == nil {
 		return nil, errors.New("missing contract address")
 	}
-	if c.header.GasLimit == 0 {
+	if c.gasCap == 0 {
 		return nil, vm.ErrOutOfGas
 	}
-	ret, _, err := c.evm.StaticCall(vm.AccountRef(call.From), *call.To, call.Data, c.header.GasLimit)
+	ret, _, err := c.evm.StaticCall(vm.AccountRef(call.From), *call.To, call.Data, c.gasCap)
 	if stateErr := c.state.Error(); stateErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrStateRead, stateErr)
 	}

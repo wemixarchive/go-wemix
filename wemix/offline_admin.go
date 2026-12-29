@@ -149,6 +149,7 @@ func StartOfflineAdmin(chain *core.BlockChain) (func(), error) {
 		stop()
 		return nil, err
 	}
+	ma.governance = newGovernanceReader(chain, ma.bootAccount)
 	admin = ma
 	return func() {
 		admin = nil

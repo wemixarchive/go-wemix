@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/console/prompt"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/downloader"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -399,8 +400,12 @@ func startNode(ctx *cli.Context, stack *node.Node, backend ethapi.Backend, isCon
 	// Start up the node itself
 	utils.StartNode(ctx, stack, isConsole)
 
-	// Start wemix admin
-	wemix.StartAdmin(stack, ctx.GlobalString(utils.DataDirFlag.Name))
+	// Start wemix admin. A light client has no block chain to read governance from.
+	var chain *core.BlockChain
+	if b, ok := backend.(*eth.EthAPIBackend); ok {
+		chain = b.BlockChain()
+	}
+	wemix.StartAdmin(stack, ctx.GlobalString(utils.DataDirFlag.Name), chain)
 
 	// Unlock any account specifically requested
 	unlockAccounts(ctx, stack)

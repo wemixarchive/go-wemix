@@ -639,7 +639,7 @@ func etcdSyncMembership() error {
 		log.Error("etcd sync: failed to get the latest block", "error", err)
 		return err
 	}
-	nodes, err := getNodesAt(header.Number)
+	nodes, err := getNodesAt(header.Number, header.Hash())
 	if err != nil {
 		return err
 	}
@@ -795,7 +795,7 @@ func (ma *wemixAdmin) acquireTokenSync(ctx context.Context, height *big.Int, par
 	if !ma.etcdIsReady() {
 		return nil, wemixminer.ErrNotInitialized
 	}
-	if ok, err := ma.isEligibleMiner(height); err != nil {
+	if ok, err := ma.isEligibleMiner(height, parentHash); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, ErrIneligible

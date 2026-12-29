@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -65,6 +66,7 @@ type wemixAdmin struct {
 
 	bootNodeId  string // allowed to generate block without admin contract
 	bootAccount common.Address
+	governance  *governanceReader // nil if there is no local chain, i.e. in light mode
 	nodeInfo    *p2p.NodeInfo
 	contracts   *gov.GovContracts
 	Updates     chan bool
@@ -122,6 +124,12 @@ type rewardParameters struct {
 	distributionMethod                           []*big.Int
 	blocksPer                                    int64
 }
+
+const (
+	// block build parameters used before the governance is set up
+	defaultBlockInterval       = 15
+	defaultGasTargetPercentage = 100
+)
 
 var (
 	etcdClusterName           = "Wemix"
@@ -546,7 +554,9 @@ func (ma *wemixAdmin) getGovData(refresh bool) (*govdata, error) {
 	return data, nil
 }
 
-func StartAdmin(stack *node.Node, datadir string) {
+// StartAdmin starts the wemix admin on stack. chain is the node's block chain;
+// it is nil in light mode, where governance is only read through RPC.
+func StartAdmin(stack *node.Node, datadir string, chain *core.BlockChain) {
 	if !(params.ConsensusMethod == params.ConsensusPoA ||
 		params.ConsensusMethod == params.ConsensusETCD ||
 		params.ConsensusMethod == params.ConsensusPBFT) {
@@ -559,7 +569,7 @@ func StartAdmin(stack *node.Node, datadir string) {
 	}
 
 	cli := ethclient.NewClient(rpcCli)
-	admin = &wemixAdmin{
+	ma := &wemixAdmin{
 		stack:       stack,
 		lock:        &sync.Mutex{},
 		Updates:     make(chan bool, 10),
@@ -570,7 +580,13 @@ func StartAdmin(stack *node.Node, datadir string) {
 		etcdTimeout: 30 * time.Second,
 	}
 
-	admin.bootNodeId, admin.bootAccount, err = admin.getGenesisInfo()
+	// Blocks can arrive already. Publish the admin only after the registry owner is
+	// known, or governance would look as if it were not deployed.
+	ma.bootNodeId, ma.bootAccount, err = ma.getGenesisInfo()
+	if err == nil && chain != nil {
+		ma.governance = newGovernanceReader(chain, ma.bootAccount)
+	}
+	admin = ma
 	if err != nil {
 		return
 	}
@@ -995,13 +1011,11 @@ func getCoinbase(height *big.Int, parentHash common.Hash) (common.Address, error
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		num := new(big.Int).Sub(height, common.Big1)
-		contracts, err := admin.getRegGovEnvContracts(ctx, num)
+		e, err := admin.membersAt(ctx, new(big.Int).Sub(height, common.Big1), parentHash)
 		if err != nil {
 			return common.Address{}, err
 		}
-		nodeId := crypto.FromECDSAPub(&prvKey.PublicKey)[1:]
-		return enodeExists(ctx, height, contracts.GovImp, nodeId)
+		return e.enodeExists(crypto.FromECDSAPub(&prvKey.PublicKey)[1:])
 	} else if admin.nodeInfo != nil && admin.nodeInfo.ID == admin.bootNodeId {
 		return admin.bootAccount, nil
 	} else {
@@ -1023,14 +1037,11 @@ func signBlock(height *big.Int, parentHash, hash common.Hash) (common.Address, [
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		num := new(big.Int).Sub(height, common.Big1)
-		contracts, err := admin.getRegGovEnvContracts(ctx, num)
+		e, err := admin.membersAt(ctx, new(big.Int).Sub(height, common.Big1), parentHash)
 		if err != nil {
 			return common.Address{}, nil, err
 		}
-
-		nodeId := crypto.FromECDSAPub(&prvKey.PublicKey)[1:]
-		addr, err := enodeExists(ctx, height, contracts.GovImp, nodeId)
+		addr, err := e.enodeExists(crypto.FromECDSAPub(&prvKey.PublicKey)[1:])
 		if err != nil {
 			return common.Address{}, nil, err
 		}
@@ -1042,41 +1053,74 @@ func signBlock(height *big.Int, parentHash, hash common.Hash) (common.Address, [
 	}
 }
 
+// verifyBlockSig reports whether the block at height on top of parentHash is
+// signed by a member that may mine it. Before the Dalgona fork every failed
+// lookup counts as a verdict; from the fork on, an error means that the lookup
+// could not be answered on this node.
 func verifyBlockSig(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	// Without an admin there is nothing to verify against; reject rather
 	// than accept an unchecked signature.
 	if admin == nil {
 		return false, nil
 	}
+	if !admin.readsParentState(height) {
+		return verifyBlockSigLegacy(height, parentHash, coinbase, nodeId, hash, sig, checkMinerLimit), nil
+	}
+	gs, err := admin.governance.stateAfter(new(big.Int).Sub(height, common.Big1), parentHash)
+	if err != nil {
+		return false, err
+	}
+	if !gs.established {
+		return true, nil
+	}
+	if gs.membersErr != nil {
+		return false, nil
+	}
+	return admin.verifyMiner(context.Background(), gs.members, height, parentHash, coinbase, nodeId, hash, sig, checkMinerLimit)
+}
+
+// verifyBlockSigLegacy looks the members up by block number through eth_call.
+// It is used for blocks before the Dalgona fork.
+func verifyBlockSigLegacy(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// get nodeid from the coinbase
 	num := new(big.Int).Sub(height, common.Big1)
 	contracts, err := admin.getRegGovEnvContracts(ctx, num)
 	if err != nil {
-		return err == wemixminer.ErrNotInitialized || errors.Is(err, ethereum.NotFound), nil
+		return err == wemixminer.ErrNotInitialized || errors.Is(err, ethereum.NotFound)
 	}
 	gov := contracts.GovImp
 	count, err := gov.GetMemberLength(&bind.CallOpts{Context: ctx, BlockNumber: num})
 	if err != nil {
-		return err == wemixminer.ErrNotInitialized, nil
+		return err == wemixminer.ErrNotInitialized
 	}
 	if count.Sign() == 0 {
-		return true, nil
+		return true
 	}
+	e, err := getCoinbaseEnodeCache(ctx, num, gov)
+	if err != nil {
+		return false
+	}
+	ok, err := admin.verifyMiner(ctx, e, height, parentHash, coinbase, nodeId, hash, sig, checkMinerLimit)
+	return err == nil && ok
+}
+
+// verifyMiner checks the block signature and the miner limit against e, the
+// members after the parent block.
+func (ma *wemixAdmin) verifyMiner(ctx context.Context, e *coinbaseEnodeEntry, height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	// if minerNodeId is given, i.e. present in block header, use it,
 	// otherwise, derive it from the codebase
 	var data []byte
 	if len(nodeId) == 0 {
-		nodeId, err = coinbaseExists(ctx, height, gov, &coinbase)
-		if err != nil || len(nodeId) == 0 {
+		nodeId = e.coinbase2enode[string(coinbase[:])]
+		if len(nodeId) == 0 {
 			return false, nil
 		}
 		data = append(height.Bytes(), hash.Bytes()...)
 		data = crypto.Keccak256(data)
 	} else {
-		if _, err := enodeExists(ctx, height, gov, nodeId); err != nil {
+		if _, err := e.enodeExists(nodeId); err != nil {
 			return false, nil
 		}
 		data = hash.Bytes()
@@ -1085,12 +1129,10 @@ func verifyBlockSig(height *big.Int, parentHash common.Hash, coinbase common.Add
 	if err != nil || len(pubKey) < 1 || !bytes.Equal(nodeId, pubKey[1:]) {
 		return false, nil
 	}
-	// check miner limit
 	if !checkMinerLimit {
 		return true, nil
 	}
-	ok, err := admin.verifyMinerLimit(ctx, height, gov, &coinbase, nodeId)
-	return err == nil && ok, nil
+	return ma.withinMinerLimit(ctx, e, height, parentHash, nodeId)
 }
 
 func (ma *wemixAdmin) getNodeInfo() (*p2p.NodeInfo, error) {
@@ -1181,7 +1223,27 @@ func suggestGasPrice() *big.Int {
 	return fee
 }
 
+// getBlockBuildParameters returns the governance parameters for building a block
+// on top of the block (height, hash).
 func getBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
+	if admin == nil || !admin.readsParentState(new(big.Int).Add(height, common.Big1)) {
+		return getBlockBuildParametersLegacy(height)
+	}
+	gs, err := admin.governance.stateAfter(height, hash)
+	if err == nil && gs.buildParams == nil {
+		err = wemixminer.ErrNotInitialized
+	}
+	if err != nil {
+		return defaultBlockInterval, big.NewInt(0), big.NewInt(0), 0, defaultGasTargetPercentage, err
+	}
+	// Copy the integers: the state is shared and callers may modify the result.
+	p := gs.buildParams
+	return p.blockInterval, new(big.Int).Set(p.maxBaseFee), new(big.Int).Set(p.gasLimit), p.baseFeeMaxChangeRate, p.gasTargetPercentage, nil
+}
+
+// getBlockBuildParametersLegacy looks the parameters up by block number through
+// eth_call. It is used for building blocks before the Dalgona fork.
+func getBlockBuildParametersLegacy(height *big.Int) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
 	err = wemixminer.ErrNotInitialized
 
 	blockBuildParamsLock.Lock()
@@ -1199,11 +1261,11 @@ func getBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval i
 	blockBuildParamsLock.Unlock()
 
 	// default values
-	blockInterval = 15
+	blockInterval = defaultBlockInterval
 	maxBaseFee = big.NewInt(0)
 	gasLimit = big.NewInt(0)
 	baseFeeMaxChangeRate = 0
-	gasTargetPercentage = 100
+	gasTargetPercentage = defaultGasTargetPercentage
 
 	if admin == nil {
 		return
@@ -1227,40 +1289,42 @@ func getBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval i
 		err = wemixminer.ErrNotInitialized
 		return
 	}
-	v, err2 := env.GetBlockCreationTime(opts)
+	p, err2 := readBlockBuildParameters(opts, &env.EnvStorageImpCaller)
 	if err2 != nil {
 		err = wemixminer.ErrNotInitialized
 		return
 	}
-	blockInterval = v.Int64()
-
-	GasLimit, BaseFeeMaxChangeRate, GasTargetPercentage, err2 := env.GetGasLimitAndBaseFee(opts)
-	if err2 != nil {
-		err = wemixminer.ErrNotInitialized
-		return
-	}
-	gasLimit = GasLimit
-	baseFeeMaxChangeRate = BaseFeeMaxChangeRate.Int64()
-	gasTargetPercentage = GasTargetPercentage.Int64()
-
-	if maxBaseFee, err = env.GetMaxBaseFee(opts); err != nil {
-		err = wemixminer.ErrNotInitialized
-		return
-	}
+	p.height = height.Uint64()
 
 	// cache it
 	blockBuildParamsLock.Lock()
-	blockBuildParams = &blockBuildParameters{
-		height:               height.Uint64(),
-		blockInterval:        blockInterval,
+	blockBuildParams = p
+	blockBuildParamsLock.Unlock()
+	return p.blockInterval, p.maxBaseFee, p.gasLimit, p.baseFeeMaxChangeRate, p.gasTargetPercentage, nil
+}
+
+// readBlockBuildParameters reads the block build parameters with opts. The caller
+// sets the height.
+func readBlockBuildParameters(opts *bind.CallOpts, env *gov.EnvStorageImpCaller) (*blockBuildParameters, error) {
+	blockInterval, err := env.GetBlockCreationTime(opts)
+	if err != nil {
+		return nil, err
+	}
+	gasLimit, baseFeeMaxChangeRate, gasTargetPercentage, err := env.GetGasLimitAndBaseFee(opts)
+	if err != nil {
+		return nil, err
+	}
+	maxBaseFee, err := env.GetMaxBaseFee(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &blockBuildParameters{
+		blockInterval:        blockInterval.Int64(),
 		maxBaseFee:           maxBaseFee,
 		gasLimit:             gasLimit,
-		baseFeeMaxChangeRate: baseFeeMaxChangeRate,
-		gasTargetPercentage:  gasTargetPercentage,
-	}
-	blockBuildParamsLock.Unlock()
-	err = nil
-	return
+		baseFeeMaxChangeRate: baseFeeMaxChangeRate.Int64(),
+		gasTargetPercentage:  gasTargetPercentage.Int64(),
+	}, nil
 }
 
 func (ma *wemixAdmin) toMiningPeers(nodes []*wemixNode) string {

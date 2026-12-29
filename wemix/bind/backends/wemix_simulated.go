@@ -100,7 +100,7 @@ func NewWemixSimulatedBackend(pk *ecdsa.PrivateKey, datadir string, alloc core.G
 		return nil, err
 	}
 
-	wemix.StartAdmin(stack, nodeConfig.DataDir)
+	wemix.StartAdmin(stack, nodeConfig.DataDir, backend.BlockChain())
 
 	ks := keystore.NewPlaintextKeyStore(nodeConfig.KeyStoreDir)
 	account, err := ks.ImportECDSA(pk, "")

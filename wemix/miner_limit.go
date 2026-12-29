@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"math/big"
 	"sort"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/log"
 	wemixapi "github.com/ethereum/go-ethereum/wemix/api"
@@ -21,16 +23,11 @@ import (
 )
 
 // collect mining peers states
-func (ma *wemixAdmin) collectMinerStates(height *big.Int) []*wemixapi.WemixMinerStatus {
+func (ma *wemixAdmin) collectMinerStates(height *big.Int, hash common.Hash) []*wemixapi.WemixMinerStatus {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	contracts, err := ma.getRegGovEnvContracts(ctx, height)
-	if err != nil {
-		return nil
-	}
-
-	e, err := getCoinbaseEnodeCache(ctx, height, contracts.GovImp)
+	e, err := ma.membersAt(ctx, height, hash)
 	if err != nil {
 		return nil
 	}
@@ -44,6 +41,28 @@ func (ma *wemixAdmin) collectMinerStates(height *big.Int) []*wemixapi.WemixMiner
 		}
 	}
 	return states
+}
+
+// membersAt returns the governance members after the block (height, hash). They
+// decide who may mine the next block, so the next height selects the lookup:
+// the state after that very block from the Dalgona fork on, eth_call by number
+// before it.
+func (ma *wemixAdmin) membersAt(ctx context.Context, height *big.Int, hash common.Hash) (*coinbaseEnodeEntry, error) {
+	if ma.readsParentState(new(big.Int).Add(height, common.Big1)) {
+		gs, err := ma.governance.stateAfter(height, hash)
+		if err != nil {
+			return nil, err
+		}
+		if !gs.established {
+			return nil, wemixminer.ErrNotInitialized
+		}
+		return gs.members, gs.membersErr
+	}
+	contracts, err := ma.getRegGovEnvContracts(ctx, height)
+	if err != nil {
+		return nil, wemixminer.ErrNotInitialized
+	}
+	return getCoinbaseEnodeCache(ctx, height, contracts.GovImp)
 }
 
 // get governance nodes at modifiedBlock at height
@@ -62,7 +81,18 @@ func getCoinbaseEnodeCache(ctx context.Context, height *big.Int, gov *gov.GovImp
 		return e.(*coinbaseEnodeEntry), nil
 	}
 	// otherwise, load it from the governance
+	e, err := readCoinbaseEnodeEntry(opts, &gov.GovImpCaller, modifiedBlock)
+	if err != nil {
+		return nil, err
+	}
+	coinbaseEnodeCache.Store(modifiedBlock.Int64(), e)
+	return e, nil
+}
+
+// readCoinbaseEnodeEntry reads the member list with opts.
+func readCoinbaseEnodeEntry(opts *bind.CallOpts, gov *gov.GovImpCaller, modifiedBlock *big.Int) (*coinbaseEnodeEntry, error) {
 	var (
+		err         error
 		count       *big.Int
 		addr        common.Address
 		name, enode []byte
@@ -101,29 +131,11 @@ func getCoinbaseEnodeCache(ctx context.Context, height *big.Int, gov *gov.GovImp
 		e.coinbase2enode[string(addr[:])] = enode
 		e.enode2index[string(enode)] = int(i) // 1-based, not 0-based
 	}
-	coinbaseEnodeCache.Store(modifiedBlock.Int64(), e)
 	return e, nil
 }
 
-// returns coinbase's enode if exists in governance at given height - 1
-func coinbaseExists(ctx context.Context, height *big.Int, gov *gov.GovImp, coinbase *common.Address) ([]byte, error) {
-	e, err := getCoinbaseEnodeCache(ctx, new(big.Int).Sub(height, common.Big1), gov)
-	if err != nil {
-		return nil, err
-	}
-	enode, ok := e.coinbase2enode[string(coinbase[:])]
-	if !ok {
-		return nil, nil
-	}
-	return enode, nil
-}
-
-// returns true if enode exists in governance at given height-1
-func enodeExists(ctx context.Context, height *big.Int, gov *gov.GovImp, enode []byte) (common.Address, error) {
-	e, err := getCoinbaseEnodeCache(ctx, new(big.Int).Sub(height, common.Big1), gov)
-	if err != nil {
-		return common.Address{}, err
-	}
+// returns the reward address of the member with the given enode
+func (e *coinbaseEnodeEntry) enodeExists(enode []byte) (common.Address, error) {
 	ix, ok := e.enode2index[string(enode)]
 	if !ok {
 		return common.Address{}, ethereum.NotFound
@@ -131,16 +143,25 @@ func enodeExists(ctx context.Context, height *big.Int, gov *gov.GovImp, enode []
 	return e.nodes[ix-1].Addr, nil
 }
 
-// returns wemix nodes at given height
-func getNodesAt(height *big.Int) ([]*wemixNode, error) {
-	ctx := context.Background()
-	if contracts, err := admin.getRegGovEnvContracts(ctx, height); err != nil {
-		return nil, wemixminer.ErrNotInitialized
-	} else if e, err := getCoinbaseEnodeCache(ctx, height, contracts.GovImp); err != nil {
+// returns wemix nodes after the block (height, hash)
+func getNodesAt(height *big.Int, hash common.Hash) ([]*wemixNode, error) {
+	e, err := admin.membersAt(context.Background(), height, hash)
+	if err != nil {
 		return nil, err
-	} else {
-		return e.nodes, nil
 	}
+	return e.nodes, nil
+}
+
+// minerOf returns the node id of the member that mined block, nil if its miner
+// is not in e.
+func (e *coinbaseEnodeEntry) minerOf(block *types.Header) []byte {
+	if len(block.MinerNodeId) == 0 {
+		return e.coinbase2enode[string(block.Coinbase[:])]
+	}
+	if _, ok := e.enode2index[string(block.MinerNodeId)]; !ok {
+		return nil
+	}
+	return block.MinerNodeId
 }
 
 // return block's miner node id
@@ -153,19 +174,35 @@ func getBlockMiner(ctx context.Context, cli *ethclient.Client, entry *coinbaseEn
 	if err != nil {
 		return nil, err
 	}
-	if len(block.MinerNodeId) == 0 {
-		enode, ok := entry.coinbase2enode[string(block.Coinbase[:])]
-		if !ok {
-			return nil, nil
-		}
+	enode := entry.minerOf(block)
+	if enode != nil {
 		height2enode.Put(height.Uint64(), enode)
-		return enode, nil
-	} else {
-		if _, ok := entry.enode2index[string(block.MinerNodeId)]; !ok {
-			return nil, nil
+	}
+	return enode, nil
+}
+
+// minersBefore returns a function that reports the miner of the block
+// (height, hash) on the first call and the miner of the next older block on
+// every later call. If the block after (height, hash) is in the Dalgona fork,
+// the blocks are the ancestors linked by parent hash; before it, they are the
+// canonical blocks at each height.
+func (ma *wemixAdmin) minersBefore(ctx context.Context, e *coinbaseEnodeEntry, height *big.Int, hash common.Hash) func() ([]byte, error) {
+	if !ma.readsParentState(new(big.Int).Add(height, common.Big1)) {
+		h := new(big.Int).Set(height)
+		return func() ([]byte, error) {
+			enode, err := getBlockMiner(ctx, ma.cli, e, h)
+			h.Sub(h, common.Big1)
+			return enode, err
 		}
-		height2enode.Put(height.Uint64(), block.MinerNodeId)
-		return block.MinerNodeId, nil
+	}
+	number := height.Uint64()
+	return func() ([]byte, error) {
+		block := ma.governance.chain.GetHeader(hash, number)
+		if block == nil {
+			return nil, fmt.Errorf("%w: missing block %d %x", wemixminer.ErrStateUnavailable, number, hash)
+		}
+		hash, number = block.ParentHash, number-1
+		return e.minerOf(block), nil
 	}
 }
 
@@ -173,32 +210,22 @@ func getBlockMiner(ctx context.Context, cli *ethclient.Client, entry *coinbaseEn
 // It's reset when governance gets updated, i.e. search doesn't go back
 // beyond modifiedBlock + 1.
 // Not enforced if member count <= 2.
-func (ma *wemixAdmin) verifyMinerLimit(ctx context.Context, height *big.Int, gov *gov.GovImp, coinbase *common.Address, enode []byte) (bool, error) {
-	// parent block number
-	prev := new(big.Int).Sub(height, common.Big1)
-	e, err := getCoinbaseEnodeCache(ctx, prev, gov)
-	if err != nil {
-		return false, err
-	}
+//
+// withinMinerLimit reports whether enode may mine the block at height on top of
+// parentHash. e holds the members after the parent block.
+func (ma *wemixAdmin) withinMinerLimit(ctx context.Context, e *coinbaseEnodeEntry, height *big.Int, parentHash common.Hash, enode []byte) (bool, error) {
 	// if count <= 2, not enforced
 	if len(e.nodes) <= 2 {
 		return true, nil
-	}
-	// if enode is not given, derive it from the coinbase
-	if len(enode) == 0 {
-		enode2, ok := e.coinbase2enode[string(coinbase[:])]
-		if !ok {
-			return false, nil
-		}
-		enode = enode2
 	}
 	// the enode should not appear within the last (member count / 2) blocks
 	limit := len(e.nodes) / 2
 	if limit > int(height.Int64()-e.modifiedBlock.Int64()-1) {
 		limit = int(height.Int64() - e.modifiedBlock.Int64() - 1)
 	}
-	for h := new(big.Int).Set(prev); limit > 0; h, limit = h.Sub(h, common.Big1), limit-1 {
-		blockMinerEnode, err := getBlockMiner(ctx, ma.cli, e, h)
+	nextMiner := ma.minersBefore(ctx, e, new(big.Int).Sub(height, common.Big1), parentHash)
+	for ; limit > 0; limit-- {
+		blockMinerEnode, err := nextMiner()
 		if err != nil {
 			return false, err
 		}
@@ -209,66 +236,30 @@ func (ma *wemixAdmin) verifyMinerLimit(ctx context.Context, height *big.Int, gov
 	return true, nil
 }
 
-// check if self is eligible to mine height block at height-1
-func (ma *wemixAdmin) isEligibleMiner(height *big.Int) (bool, error) {
+// check if self is eligible to mine height block on top of parentHash
+func (ma *wemixAdmin) isEligibleMiner(height *big.Int, parentHash common.Hash) (bool, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	prev := new(big.Int).Sub(height, common.Big1)
 	enode, err := hex.DecodeString(ma.self.Enode)
 	if err != nil {
 		return false, wemixminer.ErrNotInitialized
 	}
-	var gov *gov.GovImp
-	if contracts, err := ma.getRegGovEnvContracts(ctx, prev); err != nil {
-		return false, wemixminer.ErrNotInitialized
-	} else {
-		gov = contracts.GovImp
-	}
-
-	e, err := getCoinbaseEnodeCache(ctx, prev, gov)
+	e, err := ma.membersAt(ctx, new(big.Int).Sub(height, common.Big1), parentHash)
 	if err != nil {
 		return false, err
 	}
-
-	// if count <= 2, not enforced
-	if len(e.nodes) <= 2 {
-		return true, nil
-	}
-
-	// the enode should not appear within the last (member count / 2) blocks
-	limit := len(e.nodes) / 2
-	if limit > int(height.Int64()-e.modifiedBlock.Int64()-1) {
-		limit = int(height.Int64() - e.modifiedBlock.Int64() - 1)
-	}
-
-	for h := new(big.Int).Set(prev); limit > 0; h, limit = h.Sub(h, common.Big1), limit-1 {
-		blockMinerEnode, err := getBlockMiner(ctx, ma.cli, e, h)
-		if err != nil {
-			return false, err
-		}
-		if bytes.Equal(enode[:], blockMinerEnode[:]) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return ma.withinMinerLimit(ctx, e, height, parentHash, enode)
 }
 
 // It's reset when governance gets updated, i.e. search doesn't go back
 // beyond modifiedBlock + 1.
 // Not enforced if member count <= 2.
-func (ma *wemixAdmin) nextMinerCandidates(height *big.Int) ([]*wemixNode, error) {
+func (ma *wemixAdmin) nextMinerCandidates(height *big.Int, hash common.Hash) ([]*wemixNode, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var gov *gov.GovImp
-	if contracts, err := ma.getRegGovEnvContracts(ctx, height); err != nil {
-		return nil, wemixminer.ErrNotInitialized
-	} else {
-		gov = contracts.GovImp
-	}
-
-	e, err := getCoinbaseEnodeCache(ctx, height, gov)
+	e, err := ma.membersAt(ctx, height, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -289,8 +280,9 @@ func (ma *wemixAdmin) nextMinerCandidates(height *big.Int) ([]*wemixNode, error)
 		limit = int(height.Int64() - e.modifiedBlock.Int64() - 1)
 	}
 	tooBig := float64(1000000000.0)
-	for ix, h := 0, new(big.Int).Set(height); ix < len(e.nodes); h, ix = h.Sub(h, common.Big1), ix+1 {
-		blockMinerEnode, err := getBlockMiner(ctx, admin.cli, e, h)
+	nextMiner := ma.minersBefore(ctx, e, height, hash)
+	for ix := 0; ix < len(e.nodes); ix++ {
+		blockMinerEnode, err := nextMiner()
 		if err != nil {
 			continue
 		}
@@ -323,18 +315,18 @@ func (ma *wemixAdmin) nextMinerCandidates(height *big.Int) ([]*wemixNode, error)
 }
 
 // elect the most eligible candidate as the next leader
-func (ma *wemixAdmin) electNextMiner(height *big.Int) error {
+func (ma *wemixAdmin) electNextMiner(height *big.Int, hash common.Hash) error {
 	tstart := time.Now()
 	enode, err := hex.DecodeString(ma.self.Enode)
 	if err != nil {
 		return wemixminer.ErrNotInitialized
 	}
-	candidates, err := ma.nextMinerCandidates(height)
+	candidates, err := ma.nextMinerCandidates(height, hash)
 	if err != nil {
 		return err
 	}
 	// miningPeers map
-	peers := ma.collectMinerStates(height)
+	peers := ma.collectMinerStates(height, hash)
 	closeEnough := int64(2)
 	peersMap := map[string]*wemixapi.WemixMinerStatus{}
 	if len(peers) > 0 {
@@ -365,8 +357,9 @@ func (ma *wemixAdmin) electNextMiner(height *big.Int) error {
 	return nil
 }
 
-func refreshCoinbaseEnodeCache(height *big.Int) {
-	_, _ = admin.nextMinerCandidates(height)
+// refreshCoinbaseEnodeCache loads the governance data for the block after head.
+func refreshCoinbaseEnodeCache(head *types.Header) {
+	_, _ = admin.nextMinerCandidates(head.Number, head.Hash())
 }
 
 // EOF

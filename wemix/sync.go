@@ -82,7 +82,7 @@ func (ma *wemixAdmin) handleNewBlocks() {
 		latestUpdateTime.Store(time.Now())
 		if header, err := admin.cli.HeaderByNumber(context.Background(), nil); err == nil {
 			latestBlock.Store(header)
-			refreshCoinbaseEnodeCache(header.Number)
+			refreshCoinbaseEnodeCache(header)
 		}
 		if admin != nil {
 			admin.update()
