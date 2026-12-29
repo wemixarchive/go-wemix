@@ -13,6 +13,11 @@ import (
 var (
 	ErrNotInitialized = errors.New("not initialized")
 
+	// ErrStateUnavailable reports that this node does not hold the block or the
+	// state a governance lookup reads. It says nothing about the block being
+	// checked: the check is undecided and has to run again once the state is there.
+	ErrStateUnavailable = errors.New("governance state unavailable")
+
 	AmPartnerFunc               func() bool
 	IsPartnerFunc               func(string) bool
 	AmHubFunc                   func(string) int
@@ -112,7 +117,8 @@ func SignBlock(height *big.Int, parentHash, hash common.Hash) (coinbase common.A
 
 // VerifyBlockSig reports whether the block at height on top of parentHash is
 // signed by a node that may mine it. An error means the check could not be
-// decided.
+// decided; errors.Is(err, ErrStateUnavailable) tells that the parent's state is
+// missing on this node.
 func VerifyBlockSig(height *big.Int, parentHash common.Hash, coinbase common.Address, nodeId []byte, hash common.Hash, sig []byte, checkMinerLimit bool) (bool, error) {
 	if VerifyBlockSigFunc == nil {
 		return false, nil
@@ -147,7 +153,8 @@ func SuggestGasPrice() *big.Int {
 
 // GetBlockBuildParameters returns the governance parameters for building a block
 // on top of the block (height, hash). The error is ErrNotInitialized before the
-// governance is set up.
+// governance is set up, and wraps ErrStateUnavailable if this node does not hold
+// the state after that block.
 func GetBlockBuildParameters(height *big.Int, hash common.Hash) (blockInterval int64, maxBaseFee, gasLimit *big.Int, baseFeeMaxChangeRate, gasTargetPercentage int64, err error) {
 	if GetBlockBuildParametersFunc == nil {
 		// default values

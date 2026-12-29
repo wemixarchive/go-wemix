@@ -17,6 +17,7 @@
 package misc
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -27,9 +28,15 @@ import (
 	wemixminer "github.com/ethereum/go-ethereum/wemix/miner"
 )
 
+var errMissingBaseFee = errors.New("header is missing baseFee")
+
 // VerifyEip1559Header verifies some header attributes which were changed in EIP-1559,
 // - gas limit check
 // - basefee check
+//
+// In SPoA both depend on the governance parameters after the parent block. If
+// this node does not hold that state, the returned error wraps
+// wemixminer.ErrStateUnavailable and the header is neither valid nor invalid yet.
 func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Header) error {
 	// Verify that the gas limit remains within allowed bounds
 	parentGasLimit := parent.GasLimit
@@ -42,6 +49,13 @@ func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Heade
 		if err == wemixminer.ErrNotInitialized {
 			return nil
 		}
+		if err != nil {
+			// A missing base fee is malformed no matter what the parameters are.
+			if errors.Is(err, wemixminer.ErrStateUnavailable) && header.BaseFee == nil {
+				return errMissingBaseFee
+			}
+			return err
+		}
 		if !config.IsLondon(parent.Number) {
 			parentGasLimit = parent.GasLimit * uint64(gasTargetPercentage) / 100
 		}
@@ -51,10 +65,13 @@ func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Heade
 	}
 	// Verify the header is not malformed
 	if header.BaseFee == nil {
-		return fmt.Errorf("header is missing baseFee")
+		return errMissingBaseFee
 	}
 	// Verify the baseFee is correct based on the parent header.
-	expectedBaseFee := CalcBaseFee(config, parent)
+	expectedBaseFee, err := calcBaseFee(config, parent)
+	if err != nil {
+		return err
+	}
 	if header.BaseFee.Cmp(expectedBaseFee) != 0 {
 		return fmt.Errorf("invalid baseFee: have %s, want %s, parentBaseFee %s, parentGasUsed %d",
 			header.BaseFee, expectedBaseFee, parent.BaseFee, parent.GasUsed)
@@ -62,11 +79,21 @@ func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Heade
 	return nil
 }
 
-// CalcBaseFee calculates the basefee of the header.
+// CalcBaseFee calculates the basefee of the header. It returns the parent's base
+// fee if the governance parameters after the parent block cannot be read.
 func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
+	baseFee, err := calcBaseFee(config, parent)
+	if err != nil {
+		return new(big.Int).Set(parent.BaseFee)
+	}
+	return baseFee
+}
+
+// calcBaseFee is CalcBaseFee that reports a failed governance lookup.
+func calcBaseFee(config *params.ChainConfig, parent *types.Header) (*big.Int, error) {
 	// If the current block is the first EIP-1559 block, return the InitialBaseFee.
 	if !config.IsLondon(parent.Number) {
-		return new(big.Int).SetInt64(params.InitialBaseFee)
+		return new(big.Int).SetInt64(params.InitialBaseFee), nil
 	}
 
 	var (
@@ -80,7 +107,10 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 		// NB: in Wemix both elasticityMultiplier & baseFeeChangeDenominator are percentage numbers
 		_, maxBaseFeeGov, _, baseFeeMaxChangeRate, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number, parent.Hash())
 		if err == wemixminer.ErrNotInitialized {
-			return new(big.Int).Set(parent.BaseFee)
+			return new(big.Int).Set(parent.BaseFee), nil
+		}
+		if err != nil {
+			return nil, err
 		}
 		parentGasTarget = parent.GasLimit * uint64(gasTargetPercentage) / 100
 		parentGasTargetBig = new(big.Int).SetUint64(parentGasTarget)
@@ -92,7 +122,7 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 	}
 	// If the parent gasUsed is the same as the target, the baseFee remains unchanged.
 	if parent.GasUsed == parentGasTarget {
-		return new(big.Int).Set(parent.BaseFee)
+		return new(big.Int).Set(parent.BaseFee), nil
 	}
 	if parent.GasUsed > parentGasTarget {
 		// If the parent block used more gas than its target, the baseFee should increase.
@@ -111,14 +141,14 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 				common.Big1,
 			)
 
-			return x.Add(parent.BaseFee, baseFeeDelta)
+			return x.Add(parent.BaseFee, baseFeeDelta), nil
 		} else {
 			baseFeeDelta = math.BigMax(
 				x.Div(y.Mul(y, baseFeeChangeRate), big.NewInt(100)),
 				common.Big1,
 			)
 
-			return math.BigMin(x.Add(parent.BaseFee, baseFeeDelta), maxBaseFee)
+			return math.BigMin(x.Add(parent.BaseFee, baseFeeDelta), maxBaseFee), nil
 		}
 	} else {
 		// Otherwise if the parent block used less gas than its target, the baseFee should decrease.
@@ -131,7 +161,7 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 			return math.BigMax(
 				x.Sub(parent.BaseFee, baseFeeDelta),
 				big.NewInt(params.MinBaseFee),
-			)
+			), nil
 		} else {
 			baseFeeDelta = x.Div(y.Mul(y, baseFeeChangeRate), big.NewInt(100))
 			if baseFeeDelta.Cmp(common.Big0) == 0 && parent.BaseFee.Cmp(big.NewInt(params.MinBaseFee)) > 0 {
@@ -140,7 +170,7 @@ func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 			return math.BigMin(math.BigMax(
 				x.Sub(parent.BaseFee, baseFeeDelta),
 				big.NewInt(params.MinBaseFee),
-			), maxBaseFee)
+			), maxBaseFee), nil
 		}
 	}
 }

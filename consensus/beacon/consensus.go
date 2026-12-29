@@ -167,6 +167,16 @@ func (beacon *Beacon) VerifyUncles(chain consensus.ChainReader, block *types.Blo
 	return nil
 }
 
+// VerifyHeaderWithParentState implements consensus.ParentStateVerifier. The beacon
+// rules do not read any state, so only the eth1 engine is asked.
+func (beacon *Beacon) VerifyHeaderWithParentState(chain consensus.ChainHeaderReader, header *types.Header) error {
+	verifier, ok := beacon.ethone.(consensus.ParentStateVerifier)
+	if !ok || beacon.IsPoSHeader(header) {
+		return nil
+	}
+	return verifier.VerifyHeaderWithParentState(chain, header)
+}
+
 // verifyHeader checks whether a header conforms to the consensus rules of the
 // stock Ethereum consensus engine. The difference between the beacon and classic is
 // (a) The following fields are expected to be constants:

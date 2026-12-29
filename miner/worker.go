@@ -1335,7 +1335,10 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 	if parent == nil {
 		return nil, fmt.Errorf("missing parent")
 	}
-	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
+	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
+	if err != nil && err != wemixminer.ErrNotInitialized {
+		return nil, fmt.Errorf("failed to get block build parameters: %w", err)
+	}
 	// Sanity check the timestamp correctness, recap the timestamp
 	// to parent+1 if the mutation is allowed.
 	timestamp := genParams.timestamp
@@ -1470,7 +1473,11 @@ func (w *worker) refreshPending(locked bool) {
 
 	parent := w.chain.CurrentBlock()
 
-	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, _ := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
+	blockInterval, _, blockGasLimit, baseFeeMaxChangeRate, gasTargetPercentage, err := wemixminer.GetBlockBuildParameters(parent.Number(), parent.Hash())
+	if err != nil && err != wemixminer.ErrNotInitialized {
+		log.Error("Failed to get block build parameters for the pending block", "err", err)
+		return
+	}
 	num := parent.Number()
 	num.Add(num, common.Big1)
 	header := &types.Header{

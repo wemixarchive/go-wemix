@@ -307,7 +307,7 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 		if err := misc.VerifyGaslimit(parent.GasLimit, header.GasLimit); err != nil {
 			return err
 		}
-	} else if err := misc.VerifyEip1559Header(chain.Config(), parent, header); err != nil {
+	} else if err := misc.VerifyEip1559Header(chain.Config(), parent, header); err != nil && !undecided(err) {
 		// Verify the header's EIP-1559 attributes.
 		return err
 	}
@@ -333,7 +333,17 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 		return fmt.Errorf("go-wemix does not support blocks after ProvisionalWBFT hard fork")
 	}
 	// Wemix: Check if it's generated and signed by a registered node
-	return verifyBlockSig(chain, header)
+	if err := verifyBlockSig(chain, header); err != nil && !undecided(err) {
+		return err
+	}
+	return nil
+}
+
+// undecided reports whether err means that a check could not run because this
+// node does not hold the state after the parent block. verifyHeader lets such a
+// header pass; VerifyHeaderWithParentState decides it before the block is imported.
+func undecided(err error) bool {
+	return errors.Is(err, wemixminer.ErrStateUnavailable)
 }
 
 // verifyBlockSig checks that the header is signed by a node that may mine it.
@@ -349,6 +359,26 @@ func verifyBlockSig(chain consensus.ChainHeaderReader, header *types.Header) err
 		return consensus.ErrUnauthorized
 	}
 	return nil
+}
+
+// VerifyHeaderWithParentState implements consensus.ParentStateVerifier. From the
+// Dalgona fork on, SPoA reads the gas limit and base fee parameters, the members
+// and the miner limit from the state after the parent block. Earlier blocks keep
+// the lookup by block number that verifyHeader has already run.
+func (ethash *Ethash) VerifyHeaderWithParentState(chain consensus.ChainHeaderReader, header *types.Header) error {
+	if ethash.config.PowMode == ModeFullFake || wemixminer.IsPoW() || !chain.Config().IsDalgona(header.Number) {
+		return nil
+	}
+	parent := chain.GetHeader(header.ParentHash, header.Number.Uint64()-1)
+	if parent == nil {
+		return consensus.ErrUnknownAncestor
+	}
+	if chain.Config().IsLondon(header.Number) {
+		if err := misc.VerifyEip1559Header(chain.Config(), parent, header); err != nil {
+			return err
+		}
+	}
+	return verifyBlockSig(chain, header)
 }
 
 // CalcDifficulty is the difficulty adjustment algorithm. It returns

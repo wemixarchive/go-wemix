@@ -76,6 +76,11 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 		}
 		return consensus.ErrPrunedAncestor
 	}
+	// The parent state is available from here on, so the header rules that read it
+	// can be decided.
+	if verifier, ok := v.engine.(consensus.ParentStateVerifier); ok {
+		return verifier.VerifyHeaderWithParentState(v.bc, header)
+	}
 	return nil
 }
 

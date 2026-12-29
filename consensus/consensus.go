@@ -121,6 +121,17 @@ type Engine interface {
 	Close() error
 }
 
+// ParentStateVerifier is implemented by engines with header rules that read the
+// state after the parent block. VerifyHeader and VerifyHeaders run before that
+// state exists for all but the first header of an import batch, and leave such a
+// rule undecided then. The block validator calls VerifyHeaderWithParentState once
+// the parent state is available, so no block is imported with a rule undecided.
+type ParentStateVerifier interface {
+	// VerifyHeaderWithParentState checks header against the rules that depend on
+	// the state after its parent. It fails if a rule cannot be decided.
+	VerifyHeaderWithParentState(chain ChainHeaderReader, header *types.Header) error
+}
+
 // PoW is a consensus engine based on proof-of-work.
 type PoW interface {
 	Engine
