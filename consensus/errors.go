@@ -37,4 +37,11 @@ var (
 
 	// ErrUnauthorized is returned if a block's minerNodeId or minerNodeSig is invalid.
 	ErrUnauthorized = errors.New("unauthorized block")
+
+	// ErrUndecidedHeader is returned by VerifyHeader if a header rule reads the
+	// state after the parent block and this node does not hold that state. The
+	// header is neither valid nor invalid yet: the block validator decides the rule
+	// once the parent state is there (see ParentStateVerifier). A block with such a
+	// header has not been verified and must not be relayed as if it had been.
+	ErrUndecidedHeader = errors.New("header undecided: parent state unavailable")
 )

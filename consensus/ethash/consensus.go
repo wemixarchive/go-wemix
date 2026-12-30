@@ -100,6 +100,9 @@ func (ethash *Ethash) Author(header *types.Header) (common.Address, error) {
 
 // VerifyHeader checks whether a header conforms to the consensus rules of the
 // stock Ethereum ethash engine.
+//
+// Wemix: the error wraps consensus.ErrUndecidedHeader if all checks passed but a
+// rule that reads the state after the parent block could not be decided here.
 func (ethash *Ethash) VerifyHeader(chain consensus.ChainHeaderReader, header *types.Header, seal bool) error {
 	// If we're running a full engine faking, accept any input as valid
 	if ethash.config.PowMode == ModeFullFake {
@@ -194,7 +197,9 @@ func (ethash *Ethash) verifyHeaderWorker(chain consensus.ChainHeaderReader, head
 	if parent == nil {
 		return consensus.ErrUnknownAncestor
 	}
-	return ethash.verifyHeader(chain, headers[index], parent, false, seals[index], unixNow)
+	// Wemix: within a batch the parent state of most headers does not exist yet.
+	// Let such a header pass; the block validator decides it before execution.
+	return passUndecided(ethash.verifyHeader(chain, headers[index], parent, false, seals[index], unixNow))
 }
 
 // VerifyUncles verifies that the given block's uncles conform to the consensus
@@ -259,7 +264,7 @@ func (ethash *Ethash) VerifyUncles(chain consensus.ChainReader, block *types.Blo
 		if ancestors[uncle.ParentHash] == nil || uncle.ParentHash == block.ParentHash() {
 			return errDanglingUncle
 		}
-		if err := ethash.verifyHeader(chain, uncle, ancestors[uncle.ParentHash], true, true, time.Now().Unix()); err != nil {
+		if err := passUndecided(ethash.verifyHeader(chain, uncle, ancestors[uncle.ParentHash], true, true, time.Now().Unix())); err != nil {
 			return err
 		}
 	}
@@ -270,6 +275,9 @@ func (ethash *Ethash) VerifyUncles(chain consensus.ChainReader, block *types.Blo
 // stock Ethereum ethash engine.
 // See YP section 4.3.4. "Block Header Validity"
 func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, parent *types.Header, uncle bool, seal bool, unixNow int64) error {
+	// a rule that reads the state after the parent block and could not be decided
+	var pending error
+
 	// Ensure that the header's extra-data section is of a reasonable size
 	if uint64(len(header.Extra)) > params.MaximumExtraDataSize {
 		return fmt.Errorf("extra-data too long: %d > %d", len(header.Extra), params.MaximumExtraDataSize)
@@ -314,9 +322,12 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 		if err := misc.VerifyGaslimit(parent.GasLimit, header.GasLimit); err != nil {
 			return err
 		}
-	} else if err := misc.VerifyEip1559Header(chain.Config(), parent, header); err != nil && !undecided(err) {
+	} else if err := misc.VerifyEip1559Header(chain.Config(), parent, header); err != nil {
 		// Verify the header's EIP-1559 attributes.
-		return err
+		if !undecided(err) {
+			return err
+		}
+		pending = err
 	}
 	// Verify that the block number is parent's +1
 	if diff := new(big.Int).Sub(header.Number, parent.Number); diff.Cmp(big.NewInt(1)) != 0 {
@@ -340,17 +351,35 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 		return fmt.Errorf("go-wemix does not support blocks after ProvisionalWBFT hard fork")
 	}
 	// Wemix: Check if it's generated and signed by a registered node
-	if err := verifyBlockSig(chain, header); err != nil && !undecided(err) {
-		return err
+	if err := verifyBlockSig(chain, header); err != nil {
+		if !undecided(err) {
+			return err
+		}
+		pending = err
+	}
+	// Wemix: every other check passed, but a rule that reads the parent state could
+	// not be decided on this node.
+	if pending != nil {
+		return fmt.Errorf("%w: %v", consensus.ErrUndecidedHeader, pending)
 	}
 	return nil
 }
 
 // undecided reports whether err means that a check could not run because this
-// node does not hold the state after the parent block. verifyHeader lets such a
-// header pass; VerifyHeaderWithParentState decides it before the block is imported.
+// node does not hold the state after the parent block. verifyHeader runs the
+// remaining checks and then reports the header as consensus.ErrUndecidedHeader;
+// VerifyHeaderWithParentState decides it before the block is imported.
 func undecided(err error) bool {
 	return errors.Is(err, wemixminer.ErrStateUnavailable)
+}
+
+// passUndecided lets a header that verifyHeader left undecided pass, for the
+// callers whose blocks the block validator checks again with the parent state.
+func passUndecided(err error) error {
+	if errors.Is(err, consensus.ErrUndecidedHeader) {
+		return nil
+	}
+	return err
 }
 
 // verifyBlockSig checks that the header is signed by a node that may mine it.

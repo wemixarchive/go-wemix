@@ -155,6 +155,13 @@ not been executed yet. The checks therefore run at two points:
 Headers that are downloaded without executing their blocks, as in snap sync, only
 get the first check.
 
+A header checked alone with `VerifyHeader` reports the undecided rules as
+`consensus.ErrUndecidedHeader`; a batch lets such headers pass. The block fetcher
+checks a propagated block alone before it relays it. On `ErrUndecidedHeader` it
+imports the block but relays it neither in full nor by hash, and keeps the peer:
+this node has not verified the block, and an honest peer may send one on a side
+branch whose state this node does not hold.
+
 ### Results of the lookup
 
 | Governance state after the parent | Result |

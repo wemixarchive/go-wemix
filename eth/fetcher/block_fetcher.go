@@ -852,14 +852,23 @@ func (f *BlockFetcher) importBlocks(peer string, block *types.Block) {
 			return
 		}
 		// Quickly validate the header and propagate the block if it passes
-		switch err := f.verifyHeader(block.Header()); err {
-		case nil:
+		announce := true
+		switch err := f.verifyHeader(block.Header()); {
+		case err == nil:
 			// All ok, quickly propagate to our peers
 			blockBroadcastOutTimer.UpdateSince(block.ReceivedAt)
 			go f.broadcastBlock(block, true)
 
-		case consensus.ErrFutureBlock:
+		case err == consensus.ErrFutureBlock:
 			// Weird future block, don't fail, but neither propagate
+
+		case errors.Is(err, consensus.ErrUndecidedHeader):
+			// Wemix: the parent's state is missing here, so the header rules that read
+			// it are undecided. The import decides them or keeps the block on a side
+			// branch. Either way this node has not verified the block: relay nothing.
+			// The peer is kept, as an honest one may send a block on a side branch.
+			log.Debug("Propagated block not verified", "peer", peer, "number", block.Number(), "hash", hash, "err", err)
+			announce = false
 
 		default:
 			// Something went very wrong, drop the peer
@@ -873,8 +882,10 @@ func (f *BlockFetcher) importBlocks(peer string, block *types.Block) {
 			return
 		}
 		// If import succeeded, broadcast the block
-		blockAnnounceOutTimer.UpdateSince(block.ReceivedAt)
-		go f.broadcastBlock(block, false)
+		if announce {
+			blockAnnounceOutTimer.UpdateSince(block.ReceivedAt)
+			go f.broadcastBlock(block, false)
+		}
 
 		// Invoke the testing hook if needed
 		if f.importedHook != nil {

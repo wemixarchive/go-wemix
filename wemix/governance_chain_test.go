@@ -299,6 +299,56 @@ func TestImportChecksEveryBlockOfBatch(t *testing.T) {
 	}
 }
 
+// A propagated block is checked alone with VerifyHeader before it is relayed. If
+// the parent's state is missing here, as for a parent kept on a side branch
+// without state, the rules that read it cannot be decided. VerifyHeader must say
+// so instead of passing the header, or the block fetcher relays an unchecked
+// block. A batch keeps passing such headers; the block validator decides them.
+func TestVerifyHeaderReportsUndecided(t *testing.T) {
+	net := newTestNetwork(t, 0, 4, "A", "B", "C", "D", "E")
+	producer := net.node()
+	blocks := producer.mine("A", "B")
+	// a transfer, so that the parent's state root differs from its parent's
+	c := net.members["C"]
+	parent := producer.build("C", func(b *core.BlockGen) {
+		tx, err := types.SignNewTx(c.key, types.LatestSigner(net.genesis.Config), &types.LegacyTx{
+			Nonce: b.TxNonce(c.coinbase), To: &net.members["A"].coinbase, Value: common.Big1, Gas: params.TxGas, GasPrice: b.BaseFee(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.AddTx(tx)
+	})
+	producer.mustInsert(parent)
+	blocks = append(blocks, parent)
+	outsider, member := producer.build("E", nil), producer.build("D", nil)
+
+	node := net.node()
+	node.mustInsert(blocks[:2]...)
+	// the parent of the new blocks, stored without its state
+	rawdb.WriteBlock(node.db, blocks[2])
+	admin = node.admin
+	engine := node.chain.Engine()
+	for _, block := range []*types.Block{outsider, member} {
+		if err := engine.VerifyHeader(node.chain, block.Header(), true); !errors.Is(err, consensus.ErrUndecidedHeader) {
+			t.Errorf("block %d by %x: VerifyHeader = %v without the parent state, want ErrUndecidedHeader", block.NumberU64(), block.Coinbase(), err)
+		}
+		abort, results := engine.VerifyHeaders(node.chain, []*types.Header{block.Header()}, []bool{true})
+		if err := <-results; err != nil {
+			t.Errorf("block %d by %x: VerifyHeaders = %v, want nil", block.NumberU64(), block.Coinbase(), err)
+		}
+		close(abort)
+	}
+	// With the parent state the same check decides.
+	admin = producer.admin
+	if err := engine.VerifyHeader(producer.chain, outsider.Header(), true); !errors.Is(err, consensus.ErrUnauthorized) {
+		t.Errorf("VerifyHeader on top of the state = %v, want ErrUnauthorized", err)
+	}
+	if err := engine.VerifyHeader(producer.chain, member.Header(), true); err != nil {
+		t.Errorf("VerifyHeader of a member's block = %v, want nil", err)
+	}
+}
+
 // resign returns block with a changed header, signed again by m.
 func resign(t *testing.T, m *stubMember, block *types.Block, change func(*types.Header)) *types.Block {
 	t.Helper()
